@@ -126,7 +126,7 @@ export default {
   'screen.data-prep.audio.noise': 'عتبة الصمت (dB)',
   'screen.data-prep.audio.minSilence': 'أقصر فترة صمت (ث)',
   'screen.data-prep.audio.invalidFixed': 'يجب أن يكون طول المقطع بين {min} و{max} ثانية.',
-  'screen.data-prep.audio.invalidSilence': 'يجب أن تكون العتبة بين {nmin} و{nmax} dB وأقصر فترة صمت بين {smin} و{smax} ثانية.',
+  'screen.data-prep.audio.invalidSilence': 'يجب أن تكون العتبة بين {nmin} و{nmax} dB وأقصر فترة صمت بين {smin} و{smax} ث.',
   'screen.data-prep.audio.plan': 'حساب المقاطع',
   'screen.data-prep.audio.planResult': 'عدد المقاطع: {count}؛ الإجمالي {total} ث؛ الأقصر {min} ث، الأطول {max} ث.',
   'screen.data-prep.audio.noSegments': 'لا تنتج هذه الإعدادات أي مقاطع؛ غيّر العتبة أو أقصر فترة صمت.',

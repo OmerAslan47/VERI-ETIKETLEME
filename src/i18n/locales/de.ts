@@ -138,7 +138,7 @@ export default {
   'screen.data-prep.audio.progress': 'Abschnitte: {done} / {total}',
   'screen.data-prep.audio.done': 'Gespeicherte Abschnitte: {count}; Liste in manifest.jsonl.',
   'screen.data-prep.audio.cancelled': 'Gestoppt. Gespeicherte Abschnitte: {count}.',
-  'screen.data-prep.error.AUDIO_UNREADABLE': 'Das Audio konnte nicht gelesen werden: Die Datei ist möglicherweise beschädigt oder enthält keinen Audiostream.',
+  'screen.data-prep.error.AUDIO_UNREADABLE': 'Die Audiodatei konnte nicht gelesen werden: Die Datei ist möglicherweise beschädigt oder enthält keinen Audiostream.',
   'screen.data-prep.error.EXPORT_FAILED': 'Die Abschnitte konnten nicht gespeichert werden.',
   'screen.data-prep.openFolder': 'Ordner öffnen',
   'screen.data-prep.error.FFMPEG_NOT_FOUND': 'ffmpeg wurde nicht gefunden. Installieren Sie ffmpeg und fügen Sie es zu PATH hinzu oder geben Sie den Ordner mit FFMPEG_DIR an.',

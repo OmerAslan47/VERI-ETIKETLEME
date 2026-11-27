@@ -79,7 +79,11 @@ export default function AudioTool({ t, lang }: ScreenProps) {
   const two = new Intl.NumberFormat(lang, { minimumIntegerDigits: 2 }).format;
   const clock = (sec: number) => `${num(Math.floor(sec / 60))}:${two(Math.floor(sec % 60))}`;
   const within = (v: string, [min, max]: readonly [number, number]) => v.trim() !== '' && Number(v) >= min && Number(v) <= max;
-  const valid = s.mode === 'fixed' ? within(s.length, LIMITS.length) : within(s.noise, LIMITS.noise) && within(s.silence, LIMITS.silence);
+  const lengthOk = within(s.length, LIMITS.length);
+  const noiseOk = within(s.noise, LIMITS.noise);
+  const silenceOk = within(s.silence, LIMITS.silence);
+  const valid = s.mode === 'fixed' ? lengthOk : noiseOk && silenceOk;
+  const hintId = valid ? undefined : 'audio-hint';
   const locked = s.running || s.busy;
   const title = t(moduleKey('data-prep', 'slot.audio-cut'));
 
@@ -131,19 +135,19 @@ export default function AudioTool({ t, lang }: ScreenProps) {
             <div className="field">
               <label htmlFor="audio-length">{t('screen.data-prep.audio.length')}</label>
               <input id="audio-length" type="number" min={1} max={600} step="any" value={s.length}
-                onChange={(e) => set({ length: e.target.value, plan: null })} aria-invalid={!valid} aria-describedby="audio-hint" disabled={locked} />
+                onChange={(e) => set({ length: e.target.value, plan: null })} aria-invalid={!lengthOk} aria-describedby={hintId} disabled={locked} />
             </div>
           ) : (
             <>
               <div className="field">
                 <label htmlFor="audio-noise">{t('screen.data-prep.audio.noise')}</label>
                 <input id="audio-noise" type="number" min={-90} max={-10} step="any" value={s.noise}
-                  onChange={(e) => set({ noise: e.target.value, plan: null })} aria-invalid={!valid} aria-describedby="audio-hint" disabled={locked} />
+                  onChange={(e) => set({ noise: e.target.value, plan: null })} aria-invalid={!noiseOk} aria-describedby={hintId} disabled={locked} />
               </div>
               <div className="field">
                 <label htmlFor="audio-silence">{t('screen.data-prep.audio.minSilence')}</label>
                 <input id="audio-silence" type="number" min={0.1} max={10} step="any" value={s.silence}
-                  onChange={(e) => set({ silence: e.target.value, plan: null })} aria-invalid={!valid} aria-describedby="audio-hint" disabled={locked} />
+                  onChange={(e) => set({ silence: e.target.value, plan: null })} aria-invalid={!silenceOk} aria-describedby={hintId} disabled={locked} />
               </div>
             </>
           )}
@@ -161,15 +165,15 @@ export default function AudioTool({ t, lang }: ScreenProps) {
               {t('screen.data-prep.audio.plan')}
             </button>
           </div>
-          {s.plan && (
-            <p className={s.plan.count ? 'hint' : 'hint error'} role="status">
-              {s.plan.count
+          {/* Always in the page, so screen readers announce the plan when it appears. */}
+          <p className={s.plan?.count === 0 ? 'hint error' : 'hint'} role="status">
+            {s.plan &&
+              (s.plan.count
                 ? fill(t('screen.data-prep.audio.planResult'), {
                     count: num(s.plan.count), total: num(s.plan.totalSec), min: num(s.plan.shortestSec), max: num(s.plan.longestSec),
                   })
-                : t('screen.data-prep.audio.noSegments')}
-            </p>
-          )}
+                : t('screen.data-prep.audio.noSegments'))}
+          </p>
 
           <div className="field">
             <label htmlFor="audio-rate">{t('screen.data-prep.audio.outRate')}</label>

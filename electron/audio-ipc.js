@@ -49,17 +49,21 @@ export function registerAudioHandlers() {
   ipcMain.handle('audio:plan', async (_event, options) => {
     const { mode, lengthSec, noiseDb, minSilenceSec } = options ?? {};
     if (!audio || job) throw new Error('EXPORT_FAILED');
-    const { durationSec } = audio.info;
+    const current = audio;
+    const { durationSec } = current.info;
     if (mode === 'fixed' && inRange(lengthSec, 1, 600)) plan = fixedSegments(durationSec, lengthSec);
-    else if (mode === 'silence' && inRange(noiseDb, -90, -10) && inRange(minSilenceSec, 0.1, 10))
-      plan = soundSegments(durationSec, await detectSilences(audio.file, { noiseDb, minSilenceSec }));
-    else throw new Error('EXPORT_FAILED');
+    else if (mode === 'silence' && inRange(noiseDb, -90, -10) && inRange(minSilenceSec, 0.1, 10)) {
+      const silences = await detectSilences(current.file, { noiseDb, minSilenceSec });
+      if (audio !== current) throw new Error('EXPORT_FAILED'); // another file was picked meanwhile
+      plan = soundSegments(durationSec, silences);
+    } else throw new Error('EXPORT_FAILED');
+    // A loop, not Math.min(...lengths): very long plans would overflow the call stack.
     const lengths = plan.map((s) => s.end - s.start);
     return {
       count: plan.length,
       totalSec: lengths.reduce((a, b) => a + b, 0),
-      shortestSec: lengths.length ? Math.min(...lengths) : 0,
-      longestSec: lengths.length ? Math.max(...lengths) : 0,
+      shortestSec: lengths.reduce((a, b) => Math.min(a, b), lengths[0] ?? 0),
+      longestSec: lengths.reduce((a, b) => Math.max(a, b), 0),
     };
   });
 

@@ -64,6 +64,14 @@ test('exportSegments writes 16 kHz mono WAV pieces of the right length and a man
   assert.deepEqual(manifest[1], { audio_filepath: 'segment_0002.wav', duration: 2, text: '', source_offset: segments[1].start });
 });
 
+test('a video whose sound stops early is measured by its audio stream, not the file', { skip }, async () => {
+  const short = path.join(root, 'short-audio.mp4'); // 6 s of video, 2 s of sound
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=6', '-f', 'lavfi', '-i',
+    "aevalsrc='0.5*sin(2*PI*440*t)':s=48000:d=2", '-c:v', 'libx264', '-c:a', 'aac', '-pix_fmt', 'yuv420p', short]);
+  const info = await probeAudio(short);
+  assert.ok(Math.abs(info.durationSec - 2) < 0.1, `duration ${info.durationSec}`);
+});
+
 test('aborting stops between segments; errors are reported as codes', { skip }, async () => {
   const outDir = await createUniqueDir(path.join(root, 'cancel'));
   const controller = new AbortController();

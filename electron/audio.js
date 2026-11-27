@@ -15,18 +15,19 @@ const ms = (x) => Math.round(x * 1000) / 1000;
 export async function probeAudio(file) {
   const { child, done } = start('ffprobe', [
     '-v', 'error', '-select_streams', 'a:0',
-    '-show_entries', 'stream=codec_name,sample_rate,channels:format=duration', '-of', 'json', file,
+    '-show_entries', 'stream=codec_name,sample_rate,channels,duration:format=duration', '-of', 'json', file,
   ]);
   let out = '';
   child.stdout.on('data', (d) => (out += d));
   const { code } = await done;
-  /** @type {{ streams?: { codec_name?: string, sample_rate?: string, channels?: number }[], format?: { duration?: string } }} */
+  /** @type {{ streams?: { codec_name?: string, sample_rate?: string, channels?: number, duration?: string }[], format?: { duration?: string } }} */
   let json = {};
   try {
     json = JSON.parse(out);
   } catch {}
   const stream = json.streams?.[0];
-  const durationSec = Number(json.format?.duration);
+  // The sound can end before the file does (a video whose audio stops early), so the stream's own duration wins.
+  const durationSec = Number(stream?.duration) || Number(json.format?.duration);
   if (code !== 0 || !stream?.sample_rate || !stream.channels || !(durationSec > 0)) throw new Error('AUDIO_UNREADABLE');
   return { durationSec, sampleRate: Number(stream.sample_rate), channels: stream.channels, codec: stream.codec_name ?? '' };
 }
