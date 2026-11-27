@@ -1,6 +1,7 @@
 import type { ModuleManifest } from '../types.ts';
 
-// TODO: İleride eklenecek: ücretsiz yerel araçlarla (ffmpeg, Python) veri hazırlama ve format/şema dönüştürme.
+// Hazır: frame-extract (Screen.tsx, electron/frames.js).
+// TODO: İleride eklenecek: ses kesme, 3B format hazırlama, ön-etiketleme kancaları, YOLO/COCO/şema dönüştürme, sınıf eşleştirme.
 export default {
   id: 'data-prep',
   category: 'local',

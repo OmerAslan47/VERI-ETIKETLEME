@@ -19,6 +19,14 @@ test('every locale has exactly the keys of tr, none empty', () => {
   }
 });
 
+test('every translation keeps the {placeholders} of the Turkish text', () => {
+  const names = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const { code } of LANGS) {
+    const dict: Record<string, string> = LOCALES[code];
+    for (const [key, text] of Object.entries(tr)) assert.deepEqual(names(dict[key]), names(text), `${code}: ${key}`);
+  }
+});
+
 test('category and module texts match the registry exactly', () => {
   const expected = [
     ...CATEGORIES.map((c) => `category.${c}`),

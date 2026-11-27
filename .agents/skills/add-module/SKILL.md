@@ -15,6 +15,8 @@ description: Use when adding, renaming or removing a plugin/module slot (labelin
 
 # Give a module its real screen
 
-1. Write `src/modules/<id>/Screen.tsx`; its default export takes `ScreenProps` (`{ t }`) from `src/screens.ts`. All text goes through `t` with new `screen.<id>.<name>` keys in all 7 locales.
+1. Write `src/modules/<id>/Screen.tsx`; its default export takes `ScreenProps` (`{ t, lang }`) from `src/screens.ts`. All text goes through `t` with new `screen.<id>.<name>` keys in all 7 locales.
 2. Register it with one line in `SCREENS` in `src/screens.ts`: `'<id>': lazy(() => import('./modules/<id>/Screen.tsx')),`. Never import the screen from the manifest: Node tests and `tsconfig.node.json` read manifests and cannot compile `.tsx`.
-3. Remove the TODO comment it fulfils from the manifest, update `CODE_MAP.md`, verify with `npm test` and `npm run build`.
+3. Keep showing the slots that are still empty: render `ModuleHeader` and `PlannedSlots` (with `ready` = the slots the screen implements) from `src/Placeholder.tsx`, as `src/modules/data-prep/Screen.tsx` does.
+4. Work that needs files or processes goes to the main process through the bridge (see "Main process and bridge" in `AGENTS.md`).
+5. Move the slots it fulfils from the manifest's TODO comment to a "Hazır" line, update `CODE_MAP.md`, verify with `npm test` and `npm run build`.

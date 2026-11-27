@@ -12,6 +12,7 @@
   --accent: light-dark(#9e4528, #e58a6b);
   --accent-soft: light-dark(#f6e4dc, #3d2c25);
   --hover: light-dark(#e9e6dc, #33322f);
+  --danger: light-dark(#a3261b, #ff8a7a);
   --radius: 10px;
   --sans: 'Segoe UI', system-ui, sans-serif;
   --serif: Georgia, 'Times New Roman', var(--sans);
@@ -121,7 +122,8 @@ body {
 }
 
 select,
-button {
+button,
+input {
   min-height: 44px;
   padding: 6px 10px;
   border: 1px solid var(--control-border);
@@ -139,6 +141,18 @@ button {
 button {
   min-width: 44px;
   cursor: pointer;
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* Module screen: one centered reading column. */
@@ -207,4 +221,91 @@ button {
   flex-shrink: 0;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* A working tool inside a module screen. */
+.tool {
+  margin-top: 32px;
+  padding: 20px 24px 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.screen .tool h2 {
+  margin: 0 0 16px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px 24px;
+  margin: 20px 0;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.facts dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.suggestion {
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+
+.field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 16px;
+}
+
+.field input {
+  width: 9em;
+}
+
+.path {
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.error,
+.hint.error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.actions,
+.result:not(:empty) {
+  margin-top: 24px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.actions progress {
+  flex: 1;
+  min-width: 160px;
+  accent-color: var(--accent);
+}
+
+.result p {
+  margin: 0 0 8px;
 }

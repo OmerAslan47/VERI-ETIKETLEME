@@ -13,9 +13,13 @@ Stack: Electron + Vite + React + TypeScript desktop app (Windows). Python appear
 - Stage 1: the agent that did the work proves it with a real command (build, test, run) and reports the output.
 - Stage 2: the other agent checks it independently (Claude re-runs and reads agy's diff; agy audits Claude's changes). agy's `STATUS: DONE` means stage 1 passed; the task is done only after stage 2. A claim nobody could reproduce is reported as not verified.
 
-## Current phase: shell only
-- Build only the shell: layout, module registry, i18n, navigation. Do not implement labeling engines, data algorithms, marketplace logic or routing rules unless the brief names them.
+## Scope
+- Build only what the brief names. Module slots the brief does not name stay honest stubs; do not implement labeling engines, data algorithms, marketplace logic or routing rules on your own.
 - Do only the step in the brief. No extra features, speculative abstractions or unrequested dependencies.
+
+## Main process and bridge
+- File and process work (ffmpeg, Python, disk) runs in the Electron main process. Logic lives in an Electron-free module (`electron/<name>.js`) with Node tests; its IPC wiring lives in `electron/<name>-ipc.js`.
+- The page reaches the main process only through `window.bridge` (`electron/preload.cjs`, typed in `src/bridge.ts`). The page never sends file paths: files and folders are picked in native dialogs and kept in the main process, which validates every IPC argument.
 
 ## Honest stubs (overrides the global "no TODO stubs" rule, for module slots only)
 - A module slot may be empty, and must say so: its screen shows a "not implemented yet" state; the code spot is marked `// TODO: İleride eklenecek` (`# TODO: İleride eklenecek` in Python).

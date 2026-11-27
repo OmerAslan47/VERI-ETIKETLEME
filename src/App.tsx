@@ -69,7 +69,7 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
       <main className="content">
         {Screen ? (
           <Suspense>
-            <Screen t={t} />
+            <Screen t={t} lang={lang} />
           </Suspense>
         ) : (
           <Placeholder manifest={active} t={t} />

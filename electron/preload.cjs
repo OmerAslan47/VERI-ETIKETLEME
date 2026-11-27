@@ -1,0 +1,20 @@
+// Bridge from the sandboxed page to the main process (window.bridge; types in src/bridge.ts).
+// The page never sends a file path: files and folders are picked in native dialogs and stay in the main process.
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('bridge', {
+  /** @param {string} filterName */
+  pickVideo: (filterName) => ipcRenderer.invoke('frames:pick-video', filterName),
+  pickOutputFolder: () => ipcRenderer.invoke('frames:pick-output'),
+  /** @param {{ count: number, format: 'jpg' | 'png' }} options */
+  extractFrames: (options) => ipcRenderer.invoke('frames:extract', options),
+  cancelExtraction: () => ipcRenderer.invoke('frames:cancel'),
+  openOutputFolder: () => ipcRenderer.invoke('frames:open-output'),
+  /** @param {(written: number) => void} callback */
+  onExtractionProgress: (callback) => {
+    /** @param {unknown} _event @param {number} written */
+    const listener = (_event, written) => callback(written);
+    ipcRenderer.on('frames:progress', listener);
+    return () => ipcRenderer.removeListener('frames:progress', listener);
+  },
+});

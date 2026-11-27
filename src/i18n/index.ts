@@ -26,6 +26,10 @@ export const LOCALES: Record<Lang, Dict> = { tr, en, zh, ru, hi, de, ar };
 
 export const isLang = (value: unknown): value is Lang => LANGS.some((l) => l.code === value);
 
+// Replaces {name} placeholders, e.g. fill('{count} frames', { count: 5 }); unknown names stay as written.
+export const fill = (text: string, values: Record<string, string | number>) =>
+  text.replace(/\{(\w+)\}/g, (match, name: string) => (name in values ? String(values[name]) : match));
+
 // Module texts are keyed by registry ids: module.<id>.title / .desc / .slot.<slot>.
 // i18n.test.ts checks that every key built here exists.
 export const moduleKey = (id: string, part: 'title' | 'desc' | `slot.${string}`) => `module.${id}.${part}` as Key;
