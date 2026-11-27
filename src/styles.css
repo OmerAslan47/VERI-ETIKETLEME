@@ -1,0 +1,210 @@
+/* Design tokens as light-dark(light, dark). Without [data-theme] the colors follow the system, so even the
+   first frame before any script runs is right; prefs.ts then sets [data-theme] to the saved or system theme. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#faf9f5, #262624);
+  --sidebar: light-dark(#f3f1ea, #1f1e1d);
+  --surface: light-dark(#ffffff, #30302e);
+  --border: light-dark(#e3dfd4, #3e3d39);
+  --control-border: light-dark(#8c887d, #85827a);
+  --text: light-dark(#1f1e1d, #f0eee6);
+  --muted: light-dark(#66645d, #a8a59b);
+  --accent: light-dark(#9e4528, #e58a6b);
+  --accent-soft: light-dark(#f6e4dc, #3d2c25);
+  --hover: light-dark(#e9e6dc, #33322f);
+  --radius: 10px;
+  --sans: 'Segoe UI', system-ui, sans-serif;
+  --serif: Georgia, 'Times New Roman', var(--sans);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* System fonts per script: Windows first, then macOS and Linux fallbacks. Headings use the same font
+   (Georgia has no CJK, Devanagari or Arabic glyphs). */
+:lang(zh) {
+  --sans: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
+  --serif: var(--sans);
+}
+:lang(hi) {
+  --sans: 'Nirmala UI', 'Noto Sans Devanagari', sans-serif;
+  --serif: var(--sans);
+}
+:lang(ar) {
+  --sans: 'Segoe UI', Tahoma, 'Noto Sans Arabic', sans-serif;
+  --serif: var(--sans);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.55 var(--sans);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 272px minmax(0, 1fr);
+  height: 100%;
+}
+
+/* Sidebar: brand, menu grouped by category, controls at the bottom. */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 12px;
+  background: var(--sidebar);
+  border-inline-end: 1px solid var(--border);
+  overflow-y: auto;
+}
+
+.brand {
+  margin: 4px 8px 8px;
+  font: 22px/1.25 var(--serif);
+}
+
+.sidebar h2 {
+  margin: 16px 10px 4px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sidebar nav a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.sidebar nav a:hover {
+  background: var(--hover);
+}
+
+.sidebar nav a[aria-current='page'] {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.controls {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+select,
+button {
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.controls select {
+  flex: 1;
+  min-width: 0;
+}
+
+button {
+  min-width: 44px;
+  cursor: pointer;
+}
+
+/* Module screen: one centered reading column. */
+.content {
+  overflow-y: auto;
+}
+
+.screen {
+  max-width: 720px;
+  margin-inline: auto;
+  padding: 56px 32px;
+}
+
+.badge {
+  display: inline-block;
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.screen h1 {
+  margin: 16px 0 8px;
+  font: 34px/1.2 var(--serif);
+  overflow-wrap: anywhere;
+}
+
+.desc {
+  margin: 0;
+  color: var(--muted);
+  font-size: 17px;
+}
+
+.screen h2 {
+  margin: 40px 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.slots {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.slots li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+
+.slots li + li {
+  border-top: 1px solid var(--border);
+}
+
+.later {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
