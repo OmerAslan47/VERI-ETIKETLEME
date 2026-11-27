@@ -306,6 +306,19 @@ button.primary {
   accent-color: var(--accent);
 }
 
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check input {
+  min-height: auto;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
 .result p {
   margin: 0 0 8px;
 }

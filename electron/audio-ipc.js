@@ -1,0 +1,91 @@
+// IPC for the data-prep audio tool. The chosen file, output folder and segment plan live here; the page only
+// sends plan settings and output options, which are validated before ffmpeg runs.
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { rmdir } from 'node:fs/promises';
+import path from 'node:path';
+import { detectSilences, exportSegments, fixedSegments, probeAudio, soundSegments } from './audio.js';
+import { createUniqueDir } from './frames.js';
+
+const MEDIA_EXTENSIONS = ['wav', 'mp3', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'wma', 'mp4', 'mov', 'mkv', 'webm', 'avi'];
+const SAMPLE_RATES = [0, 16000, 22050, 44100, 48000]; // 0 keeps the original rate
+/** @param {unknown} v @param {number} min @param {number} max */
+const inRange = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+
+/** @type {{ file: string, info: Awaited<ReturnType<typeof probeAudio>> } | null} */
+let audio = null;
+/** @type {{ start: number, end: number }[] | null} */
+let plan = null;
+let outputParent = '';
+let lastOutput = '';
+/** @type {AbortController | null} */
+let job = null;
+
+export function registerAudioHandlers() {
+  ipcMain.handle('audio:pick', async (event, filterName) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || job) return null;
+    const picked = await dialog.showOpenDialog(win, {
+      properties: ['openFile'],
+      filters: [{ name: typeof filterName === 'string' ? filterName : 'Audio', extensions: MEDIA_EXTENSIONS }],
+    });
+    if (picked.canceled) return null;
+    const file = picked.filePaths[0];
+    const info = await probeAudio(file);
+    audio = { file, info };
+    plan = null;
+    outputParent = path.dirname(file);
+    return { name: path.basename(file), ...info, outputParent };
+  });
+
+  ipcMain.handle('audio:pick-output', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || job) return null;
+    const picked = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+    if (picked.canceled) return null;
+    outputParent = picked.filePaths[0];
+    return outputParent;
+  });
+
+  ipcMain.handle('audio:plan', async (_event, options) => {
+    const { mode, lengthSec, noiseDb, minSilenceSec } = options ?? {};
+    if (!audio || job) throw new Error('EXPORT_FAILED');
+    const { durationSec } = audio.info;
+    if (mode === 'fixed' && inRange(lengthSec, 1, 600)) plan = fixedSegments(durationSec, lengthSec);
+    else if (mode === 'silence' && inRange(noiseDb, -90, -10) && inRange(minSilenceSec, 0.1, 10))
+      plan = soundSegments(durationSec, await detectSilences(audio.file, { noiseDb, minSilenceSec }));
+    else throw new Error('EXPORT_FAILED');
+    const lengths = plan.map((s) => s.end - s.start);
+    return {
+      count: plan.length,
+      totalSec: lengths.reduce((a, b) => a + b, 0),
+      shortestSec: lengths.length ? Math.min(...lengths) : 0,
+      longestSec: lengths.length ? Math.max(...lengths) : 0,
+    };
+  });
+
+  ipcMain.handle('audio:export', async (event, options) => {
+    const { sampleRate, mono } = options ?? {};
+    if (!audio || !plan?.length || job || !SAMPLE_RATES.includes(sampleRate) || typeof mono !== 'boolean')
+      throw new Error('EXPORT_FAILED');
+    job = new AbortController();
+    let outDir = '';
+    try {
+      outDir = await createUniqueDir(path.join(outputParent, `${path.parse(audio.file).name}_audio`));
+      const result = await exportSegments({
+        input: audio.file, outDir, segments: plan, sampleRate, mono, signal: job.signal,
+        onProgress: (written) => event.sender.isDestroyed() || event.sender.send('audio:progress', written),
+      });
+      if (result.written > 0) lastOutput = outDir;
+      else await rmdir(outDir).catch(() => {});
+      return { ...result, requested: plan.length, outDir };
+    } catch (err) {
+      if (outDir) await rmdir(outDir).catch(() => {}); // removes the folder only if nothing was written into it
+      throw err;
+    } finally {
+      job = null;
+    }
+  });
+
+  ipcMain.handle('audio:cancel', () => job?.abort());
+  ipcMain.handle('audio:open-output', () => (lastOutput ? shell.openPath(lastOutput) : ''));
+}

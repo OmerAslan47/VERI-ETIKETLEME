@@ -2,6 +2,7 @@
 // `npm run dev` loads the Vite server from VITE_DEV_SERVER_URL; `npm start` loads the built dist/index.html.
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
+import { registerAudioHandlers } from './audio-ipc.js';
 import { registerFrameHandlers } from './frames-ipc.js';
 
 const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -29,6 +30,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   registerFrameHandlers();
+  registerAudioHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

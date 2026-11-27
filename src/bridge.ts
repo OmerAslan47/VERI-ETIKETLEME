@@ -18,7 +18,39 @@ export interface ExtractionResult {
   outDir: string;
 }
 
+export interface AudioInfo {
+  name: string;
+  durationSec: number;
+  sampleRate: number;
+  channels: number;
+  codec: string;
+  /** Folder that receives a new <file name>_audio folder. */
+  outputParent: string;
+}
+
+export interface AudioPlanOptions {
+  mode: 'fixed' | 'silence';
+  lengthSec: number;
+  noiseDb: number;
+  minSilenceSec: number;
+}
+
+export interface AudioPlan {
+  count: number;
+  totalSec: number;
+  shortestSec: number;
+  longestSec: number;
+}
+
 export interface Bridge {
+  pickAudio(filterName: string): Promise<AudioInfo | null>;
+  pickAudioOutputFolder(): Promise<string | null>;
+  planAudio(options: AudioPlanOptions): Promise<AudioPlan>;
+  /** sampleRate 0 keeps the original rate. */
+  exportAudio(options: { sampleRate: number; mono: boolean }): Promise<ExtractionResult>;
+  cancelAudioExport(): Promise<void>;
+  openAudioOutputFolder(): Promise<string>;
+  onAudioProgress(callback: (written: number) => void): () => void;
   pickVideo(filterName: string): Promise<VideoInfo | null>;
   pickOutputFolder(): Promise<string | null>;
   extractFrames(options: { count: number; format: 'jpg' | 'png' }): Promise<ExtractionResult>;

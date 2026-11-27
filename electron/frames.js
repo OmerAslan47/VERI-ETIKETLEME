@@ -1,33 +1,7 @@
 // Video to frames with the local ffmpeg/ffprobe (free, offline). No Electron imports, so Node tests can run it.
-// Binaries come from PATH, or from the folder in FFMPEG_DIR when it is set.
-import { spawn } from 'node:child_process';
 import { mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
-
-/** @param {string} name */
-const bin = (name) =>
-  process.env.FFMPEG_DIR ? path.join(process.env.FFMPEG_DIR, process.platform === 'win32' ? `${name}.exe` : name) : name;
-
-/**
- * Starts a binary. A missing binary rejects with Error('FFMPEG_NOT_FOUND').
- * @param {string} name
- * @param {string[]} args
- */
-function start(name, args) {
-  const child = spawn(bin(name), args, { windowsHide: true });
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  // A late 'q' after ffmpeg closed its stdin must not crash the main process (EPIPE).
-  child.stdin.on('error', () => {});
-  /** @type {Promise<{ code: number | null, stderr: string }>} */
-  const done = new Promise((resolve, reject) => {
-    let stderr = '';
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', (err) => reject(/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT' ? new Error('FFMPEG_NOT_FOUND') : err));
-    child.on('close', (code) => resolve({ code, stderr }));
-  });
-  return { child, done };
-}
+import { start } from './ffmpeg.js';
 
 /**
  * Duration, frame rate, size and frame count of the first video stream.

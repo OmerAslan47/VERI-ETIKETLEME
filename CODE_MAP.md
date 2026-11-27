@@ -5,7 +5,7 @@ Dosya, modül, kayıt girdisi veya dil anahtarı değiştiren her iş bu dosyay�
 
 ## Proje
 Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8 + React 19 + TypeScript 7.
-7 dil (Arapça sağdan sola), açık ve koyu tema. Çalışan ilk özellik: videodan kare ayırma (`data-prep`). Diğer modüller bilinçli olarak boş (kurallar: `AGENTS.md`).
+7 dil (Arapça sağdan sola), açık ve koyu tema. Çalışan özellikler: videodan kare ayırma ve ses kesme/hazırlama (`data-prep`). Diğer modüller bilinçli olarak boş (kurallar: `AGENTS.md`).
 
 ## Nasıl çalışır
 1. `electron/main.js` pencereyi açar; `dist/index.html` (geliştirmede Vite sunucusu) yüklenir.
@@ -21,13 +21,17 @@ Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8
 | `npm run dev` | Vite geliştirme sunucusunu açar ve masaüstü penceresini ona bağlar. Pencere kapanınca sunucu da kapanır. |
 | `npm run build` | Ön yüz ve Node tarafı tip kontrolü, ardından `dist/` üretimi. |
 | `npm start` | Derlenmiş `dist/` ile masaüstü uygulamasını açar (önce `npm run build`). |
-| `npm test` | Kayıt, dil, öneri kuralı ve gerçek ffmpeg ile kare ayırma testleri (Node'un yerleşik test koşucusu). ffmpeg yoksa ffmpeg testleri atlanır ve "skipped" olarak raporlanır. |
+| `npm test` | Kayıt, dil, öneri kuralı ve gerçek ffmpeg ile kare ayırma ve ses kesme testleri (Node'un yerleşik test koşucusu). ffmpeg yoksa ffmpeg testleri atlanır ve "skipped" olarak raporlanır. |
 
 ## Dosya haritası
 | Yol | Sorumluluk |
 |---|---|
 | `electron/main.js` | Masaüstü penceresi (Electron ana süreç). Köprüyü (`preload.cjs`) yükler ve kare ayırma IPC'sini kaydeder. En küçük boyut 800×560; pencere çizilince görünür. Electron'un İngilizce menü çubuğu gizli, kısayolları menüde tanımlı kalır. Yeni pencere açmayı ve uygulama dışındaki adrese yönlenmeyi engeller. |
-| `electron/preload.cjs` | Köprü: `window.bridge` (yalnızca kare ayırma çağrıları). Ekran dosya yolu göndermez. |
+| `electron/preload.cjs` | Köprü: `window.bridge` (kare ayırma ve ses kesme çağrıları). Ekran dosya yolu göndermez. |
+| `electron/ffmpeg.js` | ffmpeg/ffprobe başlatma (`start`), `FFMPEG_DIR` desteği ve eksik ikili dosyada `FFMPEG_NOT_FOUND`; kare ve ses modüllerinin ortak kodu. |
+| `electron/audio.js` | Ses işleri (Electron'suz, Node testli): `probeAudio`, `fixedSegments`, `detectSilences` (ffmpeg silencedetect), `soundSegments`, `exportSegments` (16-bit PCM WAV + `manifest.jsonl`). |
+| `electron/audio-ipc.js` | Ses IPC'si: dosya/klasör seçme, parça planı (`audio:plan`), dışa aktarma, durdurma, çıktı klasörünü açma; ekrandan gelen ayarları doğrular. |
+| `electron/audio.test.js` | Gerçek ffmpeg ile üretilen sesle testler: sabit ve sessizlik planı, 16 kHz mono parçaların süresi, manifest, parçalar arasında durdurma, hata kodları. |
 | `electron/frames-ipc.js` | Kare ayırma IPC'si: dosya/klasör seçme pencereleri, seçili video ve kayıt yerini ana süreçte tutar, ekrandan gelen sayıyı ve biçimi doğrular, iş sürerken yeni seçimi reddeder, ilerlemeyi gönderir, durdurur, hiç kare yazılmazsa açtığı klasörü siler, çıktı klasörünü açar. |
 | `electron/frames.js` | ffmpeg/ffprobe işleri (Electron'suz, Node ile test edilir): `probeVideo`, `selectFilter`, `createUniqueDir`, `extractFrames`. |
 | `electron/frames.test.js` | Gerçek ffmpeg ile üretilen videolarla testler: bilgi okuma, tam N kare, PNG, adında `%` olan klasör, klasörün yeniden kullanılmaması, durdurmada eksiksiz dosyalar, başlamadan iptal, çözülemeyen karelerde eksik yazım, hata kodları. |
@@ -48,7 +52,9 @@ Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8
 | `src/modules/registry.ts` | Tüm modül slotlarının listesi (`MODULES`). Menü sırası dizi sırasıdır. |
 | `src/modules/registry.test.ts` | Kayıt kuralları: benzersiz kebab-case id ve slotlar, her `src/modules/` klasörü kendi id'siyle kayıtlı, her kategoride en az bir modül, `routing` her etiketleme modülü için aynı sırada bir ajan slotu taşır. |
 | `src/modules/<id>/index.ts` | Bir modül slotunun manifesti (aşağıdaki tablo). |
-| `src/modules/data-prep/Screen.tsx` | Veri hazırlama ekranı: videodan kare ayırma aracı ve kalan planlı slotlar. Aracın durumu bileşen dışında tutulur; iş sürerken başka modüle geçip dönmek hiçbir şey kaybettirmez. |
+| `src/modules/data-prep/Screen.tsx` | Veri hazırlama sayfası: başlık, `FramesTool`, `AudioTool` ve kalan planlı slotlar. |
+| `src/modules/data-prep/FramesTool.tsx` | Videodan kare ayırma aracı. Durumu bileşen dışında tutulur; iş sürerken başka modüle geçip dönmek hiçbir şey kaybettirmez. |
+| `src/modules/data-prep/AudioTool.tsx` | Ses kesme ve hazırlama aracı (aynı durum kalıbı, tek başlat/durdur düğmesi). |
 | `src/modules/data-prep/suggest.ts` | Süreye göre kare sayısı önerisi (`suggestFrames`); testi `suggest.test.ts`. |
 | `src/modules/routing/agent.ts` | Yönlendirme ajanı sözleşmesi (yalnızca tipler): `LabelSummary` girdi, `Suggestion` çıktı, `RoutingAgent`. |
 | `tsconfig.json` | Ön yüz tip kontrolü (`src`, DOM, `vite/client`). Node tipleri kapalı: ön yüz Node API'si kullanırsa derleme hata verir. |
@@ -73,7 +79,7 @@ Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8
 | `pointcloud-3d` | labeling | 3B ve nokta bulutu etiketleme | bbox-3d, segmentation-3d, mesh | boş |
 | `video` | labeling | Video etiketleme | temporal-action, object-tracking, spatiotemporal | boş |
 | `text-multimodal` | labeling | Metin, çok kipli (VLM) ve diğer türler | nlp, vlm-agent, time-series, preference | boş |
-| `data-prep` | local | Veri hazırlama, format/şema dönüştürme | frame-extract, audio-cut, format-3d, prelabel-hooks, format-convert, class-map | `frame-extract` hazır, diğerleri boş |
+| `data-prep` | local | Veri hazırlama, format/şema dönüştürme | frame-extract, audio-cut, format-3d, prelabel-hooks, format-convert, class-map | `frame-extract` ve `audio-cut` hazır, diğerleri boş |
 | `quality` | local | Temizlik, benzerlik ve kalite denetimi | duplicates, split-leakage, label-consistency, class-balance, threshold | boş |
 | `versioning` | local | Sürüm, durum ve yerel kayıt takibi | review-status, history, local-save | boş |
 | `routing` | routing | Modaliteye göre yönlendirme/destek ajanı (model eğitmez) | image-2d, audio, pointcloud-3d, video, text-multimodal | boş |
@@ -89,9 +95,18 @@ Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8
 7. Hata kodları: `FFMPEG_NOT_FOUND`, `VIDEO_UNREADABLE`, `EXTRACTION_FAILED` (ekranda çevrilmiş metin). ffmpeg ve ffprobe PATH'te değilse ikisinin bulunduğu klasör `FFMPEG_DIR` ortam değişkeniyle verilir.
 - IPC kanalları: `frames:pick-video`, `frames:pick-output`, `frames:extract`, `frames:cancel`, `frames:open-output`, ilerleme olayı `frames:progress`.
 
+## Ses kesme ve hazırlama (`data-prep` / `audio-cut`)
+Tasarım, bu işi yapan araçların ortak yapısını izler (LosslessCut: ffmpeg üstünde parça listesi ve parçaları ayrı dışa aktarma; pydub/auditok: sessizlikten bölme; NeMo ve ASR veri hatları: 16 kHz mono 16-bit WAV ve JSONL manifest): oku → kesim noktalarını bul → parça listesi → her parçayı ayrı dosyaya aktar → manifest.
+1. "Ses seç": ses ya da video dosyası; `probeAudio` süreyi, örnekleme hızını, kanal sayısını ve kodeği okur.
+2. Yöntem: sabit uzunluk (1–600 sn) ya da sessizliklerden bölme (eşik -90…-10 dB, en kısa sessizlik 0,1–10 sn; 0,25 sn'den kısa parçalar atılır). "Parçaları hesapla" parça sayısını, toplamı, en kısa ve en uzun parçayı gösterir; ayar değişince plan geçersizleşir.
+3. Çıkış: 16-bit PCM WAV; örnekleme hızı 16 kHz (varsayılan), 22,05/44,1/48 kHz ya da orijinal; isteğe bağlı mono (varsayılan açık).
+4. Kayıt: yeni bir `<dosya adı>_audio` klasörüne `segment_0001.wav` … ve `manifest.jsonl` (`audio_filepath`, `duration`, boş `text` (etiketlenecek), `source_offset`). Var olan dosyaların üzerine yazılmaz; hiç parça yazılmazsa klasör silinir.
+5. Durdurma parçalar arasında olur; yazılan her parça eksiksizdir.
+6. Hata kodları: `FFMPEG_NOT_FOUND`, `AUDIO_UNREADABLE`, `EXPORT_FAILED`. IPC kanalları: `audio:pick`, `audio:pick-output`, `audio:plan`, `audio:export`, `audio:cancel`, `audio:open-output`, ilerleme olayı `audio:progress`.
+
 ## Dil dosyaları (i18n)
 - Diller: `tr` (kaynak, varsayılan), `en`, `zh`, `ru`, `hi`, `de`, `ar`. Seçicide her dil kendi adıyla görünür.
-- Anahtarlar: `app.*`, `nav.*`, `lang.*`, `theme.*`, `placeholder.*`, `category.<kategori>`, `module.<id>.title`, `module.<id>.desc`, `module.<id>.slot.<slot>`. `module.*` adları kayda aittir (test fazlasını reddeder); gerçek ekranların metinleri `screen.<id>.<ad>` kullanır (şu an `screen.data-prep.*`).
+- Anahtarlar: `app.*`, `nav.*`, `lang.*`, `theme.*`, `placeholder.*`, `category.<kategori>`, `module.<id>.title`, `module.<id>.desc`, `module.<id>.slot.<slot>`. `module.*` adları kayda aittir (test fazlasını reddeder); gerçek ekranların metinleri `screen.<id>.<ad>` kullanır (şu an `screen.data-prep.*`; ses aracı `screen.data-prep.audio.*`).
 - Sayılar `fill(metin, { ad: değer })` ile `{ad}` yer tutucularına yazılır ve `Intl.NumberFormat(dil)` ile biçimlenir. İngilizce, Almanca, Rusça ve Arapçada çoğul çekim hatası olmasın diye sayı iki noktadan sonra gelir ("Kaydedilen kare: {count}" kalıbı).
 - Yeni metin: önce `tr.ts`, sonra diğer 6 dil (skill: `add-i18n-key`). Bileşen içine metin yazılmaz; `t('anahtar')` kullanılır.
 - `ar` seçilince `<html dir="rtl">`: yerleşim aynalanır, menü sağa geçer. CSS'te sol/sağ yerine mantıksal özellikler kullanılır; dosya yolları `<bdi dir="ltr">` içinde gösterilir.
@@ -119,3 +134,4 @@ Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8
 - [x] Adım 3: kenar çubuğu menüsü, ortak yer tutucu ekran, gerçek ekran kayıt noktası, yönlendirme ajanı sözleşmesi, açık/koyu tema.
 - [x] Adım 4: bu harita ve teslim özeti.
 - [x] Özellik: videodan kare ayırma (`data-prep/frame-extract`): elle kare sayısı, süreye göre öneri, durdurma, 7 dil.
+- [x] Özellik: ses kesme ve hazırlama (`data-prep/audio-cut`): sabit uzunluk ya da sessizlikten bölme, 16 kHz mono WAV, manifest, 7 dil.

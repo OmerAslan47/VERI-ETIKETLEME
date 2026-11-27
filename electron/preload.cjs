@@ -17,4 +17,21 @@ contextBridge.exposeInMainWorld('bridge', {
     ipcRenderer.on('frames:progress', listener);
     return () => ipcRenderer.removeListener('frames:progress', listener);
   },
+
+  /** @param {string} filterName */
+  pickAudio: (filterName) => ipcRenderer.invoke('audio:pick', filterName),
+  pickAudioOutputFolder: () => ipcRenderer.invoke('audio:pick-output'),
+  /** @param {{ mode: 'fixed' | 'silence', lengthSec: number, noiseDb: number, minSilenceSec: number }} options */
+  planAudio: (options) => ipcRenderer.invoke('audio:plan', options),
+  /** @param {{ sampleRate: number, mono: boolean }} options */
+  exportAudio: (options) => ipcRenderer.invoke('audio:export', options),
+  cancelAudioExport: () => ipcRenderer.invoke('audio:cancel'),
+  openAudioOutputFolder: () => ipcRenderer.invoke('audio:open-output'),
+  /** @param {(written: number) => void} callback */
+  onAudioProgress: (callback) => {
+    /** @param {unknown} _event @param {number} written */
+    const listener = (_event, written) => callback(written);
+    ipcRenderer.on('audio:progress', listener);
+    return () => ipcRenderer.removeListener('audio:progress', listener);
+  },
 });
