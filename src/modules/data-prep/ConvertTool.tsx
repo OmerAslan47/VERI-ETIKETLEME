@@ -47,6 +47,8 @@ async function run(task: () => Promise<Partial<State> | void>) {
   } catch (err) {
     // A stop leaves the earlier source as it was (the main process kept it) and saves nothing.
     if (String(err).includes('CANCELLED')) set({ cancelled: true, result: null });
+    // SOURCE_LOST: the main process no longer holds the data (its worker died), so the source shown here goes too.
+    else if (String(err).includes('SOURCE_LOST')) set({ source: null, result: null, error: errorKey(err) });
     else set({ error: errorKey(err) });
   } finally {
     set({ busy: false, progress: null });
