@@ -3,7 +3,7 @@ import { bridge, type ConvertResult, type ConvertSource, type ConvertWarnings } 
 import { fill, moduleKey, type Key, type Translate } from '../../i18n/index.ts';
 import type { ScreenProps } from '../../screens.ts';
 
-const ERROR_CODES = ['CONVERT_INVALID', 'NO_CLASSES', 'CONVERT_FAILED'];
+const ERROR_CODES = ['CONVERT_INVALID', 'COCO_TOO_LARGE', 'NO_CLASSES', 'CONVERT_FAILED'];
 // IPC errors arrive as "Error invoking remote method …: Error: CODE"; anything else counts as a failed conversion.
 // (A missing ffprobe is not an error here: images it cannot measure are counted under the noSize warning.)
 const errorKey = (err: unknown) =>

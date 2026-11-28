@@ -1,0 +1,4 @@
+# Only for scripts/verify-readers.py: neither the app nor `npm test` needs these.
+# Versions the check last passed with (2026-11-28). Ultralytics pulls in torch and opencv (about 250 MB).
+pycocotools==2.0.11
+ultralytics==8.4.220

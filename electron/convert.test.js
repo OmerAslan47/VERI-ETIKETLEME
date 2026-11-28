@@ -1,7 +1,8 @@
 // COCO ↔ YOLO on a small dataset with real images made by ffmpeg and a COCO file full of edge cases.
 import assert from 'node:assert/strict';
+import { constants } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -204,6 +205,17 @@ test('readCoco accepts a BOM, refuses broken entries and repeated ids, and count
     writeFileSync(file, JSON.stringify(broken));
     await assert.rejects(readCoco(file), { message: 'CONVERT_INVALID' }, JSON.stringify(broken));
   }
+});
+
+test('readCoco calls a file too large for one string COCO_TOO_LARGE, not CONVERT_INVALID', async () => {
+  // Grown with truncate, so nothing is written: one byte past the V8 string limit (about 512 MB), then past 2 GiB.
+  const file = path.join(root, 'huge.json');
+  for (const size of [constants.MAX_STRING_LENGTH + 1, 2 ** 31 + 1]) {
+    writeFileSync(file, '');
+    truncateSync(file, size);
+    await assert.rejects(readCoco(file), { message: 'COCO_TOO_LARGE' }, String(size));
+  }
+  rmSync(file);
 });
 
 test('polygon mode writes every object as a polygon, odd file names are skipped, and tricky class names round-trip', async () => {

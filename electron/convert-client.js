@@ -1,7 +1,9 @@
 // The main-process side of convert-worker.js: one worker, one job at a time. No Electron imports, so Node tests can run
 // it. If the worker fails (an uncaught error), the job in progress fails with SOURCE_LOST, onLost runs once, and the next
-// job starts a new worker; late events of a worker that was given up on are ignored. Running out of memory still ends
-// the whole app, as it would without the worker: V8 aborts the process.
+// job starts a new worker; late events of a worker that was given up on are ignored. Running out of memory has no single
+// outcome (measured with a 95 MB COCO file and smaller worker heaps): sometimes only the worker ends
+// (ERR_WORKER_OUT_OF_MEMORY → SOURCE_LOST, the app stays), sometimes V8 aborts the whole process. With Electron's default
+// heap (4192 MB) a COCO file that fits in one string (about 512 MB) needs about 5× its size, so it stays below that.
 import { Worker } from 'node:worker_threads';
 
 /** @param {{ url?: URL, onLost?: () => void }} [options] */

@@ -1,12 +1,13 @@
 // Desktop window (Electron main process).
-// `npm run dev` loads the Vite server from VITE_DEV_SERVER_URL; `npm start` loads the built dist/index.html.
+// `npm run dev` loads the Vite server from VITE_DEV_SERVER_URL; `npm start` and the packaged app load the built
+// dist/index.html. A packaged app ignores that variable, so it never shows (and bridges) another page.
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { registerAudioHandlers } from './audio-ipc.js';
 import { registerConvertHandlers } from './convert-ipc.js';
 import { registerFrameHandlers } from './frames-ipc.js';
 
-const devUrl = process.env.VITE_DEV_SERVER_URL;
+const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
 
 function createWindow() {
   // Electron defaults stay on: contextIsolation, sandbox, no nodeIntegration. The preload exposes only window.bridge.

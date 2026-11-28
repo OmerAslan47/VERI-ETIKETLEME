@@ -55,8 +55,12 @@ export async function readCoco(file) {
   let json;
   try {
     json = JSON.parse((await readFile(file, 'utf8')).replace(/^\ufeff/, '')); // Windows tools often save a BOM
-  } catch {
-    throw new Error('CONVERT_INVALID');
+  } catch (err) {
+    // One JSON.parse needs the whole file as one string. A larger file fails with a RangeError (measured in Node 24 and
+    // Electron 45): "Invalid string length" above the V8 string limit (about 512 MB, 0x1fffffe8 characters), and
+    // ERR_FS_FILE_TOO_LARGE above 2 GiB. JSON.parse itself throws SyntaxError, even for deep nesting. Such a file is
+    // valid but too large, which the page says instead of "not a COCO file".
+    throw new Error(err instanceof RangeError ? 'COCO_TOO_LARGE' : 'CONVERT_INVALID');
   }
   /** @param {any} x */
   const hasId = (x) => x !== null && typeof x === 'object' && (typeof x.id === 'number' || typeof x.id === 'string');
