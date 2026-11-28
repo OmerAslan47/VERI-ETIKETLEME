@@ -34,4 +34,19 @@ contextBridge.exposeInMainWorld('bridge', {
     ipcRenderer.on('audio:progress', listener);
     return () => ipcRenderer.removeListener('audio:progress', listener);
   },
+
+  /** @param {{ from: 'coco' | 'yolo', filterName: string }} options */
+  pickConvertSource: (options) => ipcRenderer.invoke('convert:pick', options),
+  pickConvertOutputFolder: () => ipcRenderer.invoke('convert:pick-output'),
+  /** @param {{ polygons: boolean }} options */
+  runConvert: (options) => ipcRenderer.invoke('convert:run', options),
+  cancelConvert: () => ipcRenderer.invoke('convert:cancel'),
+  openConvertOutputFolder: () => ipcRenderer.invoke('convert:open-output'),
+  /** @param {(progress: { done: number, total: number }) => void} callback */
+  onConvertProgress: (callback) => {
+    /** @param {unknown} _event @param {{ done: number, total: number }} progress */
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('convert:progress', listener);
+    return () => ipcRenderer.removeListener('convert:progress', listener);
+  },
 });

@@ -3,6 +3,7 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { registerAudioHandlers } from './audio-ipc.js';
+import { registerConvertHandlers } from './convert-ipc.js';
 import { registerFrameHandlers } from './frames-ipc.js';
 
 const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -31,6 +32,7 @@ function createWindow() {
 app.whenReady().then(() => {
   registerFrameHandlers();
   registerAudioHandlers();
+  registerConvertHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

@@ -42,7 +42,39 @@ export interface AudioPlan {
   longestSec: number;
 }
 
+/** Counts of everything a reader or writer skipped or simplified (see electron/convert.js WARNINGS). */
+export type ConvertWarnings = Record<
+  | 'missingImage' | 'unknownClass' | 'badBox' | 'badPolygon' | 'crowd' | 'rle' | 'keypoints' | 'multiPolygon'
+  | 'noSize' | 'noLabels' | 'duplicateName' | 'badName' | 'boxPolygon',
+  number
+>;
+
+export interface ConvertSource {
+  name: string;
+  images: number;
+  objects: number;
+  polygons: number;
+  categories: number;
+  warnings: ConvertWarnings;
+  /** Folder that receives a new <source name>_yolo or _coco folder. */
+  outputParent: string;
+}
+
+export interface ConvertResult {
+  images: number;
+  objects: number;
+  warnings: ConvertWarnings;
+  outDir: string;
+}
+
 export interface Bridge {
+  pickConvertSource(options: { from: 'coco' | 'yolo'; filterName: string }): Promise<ConvertSource | null>;
+  pickConvertOutputFolder(): Promise<string | null>;
+  runConvert(options: { polygons: boolean }): Promise<ConvertResult>;
+  cancelConvert(): Promise<void>;
+  /** done of total images read or written; total 0 while the count is not known yet (a COCO file is parsed in one go). */
+  onConvertProgress(callback: (progress: { done: number; total: number }) => void): () => void;
+  openConvertOutputFolder(): Promise<string>;
   pickAudio(filterName: string): Promise<AudioInfo | null>;
   pickAudioOutputFolder(): Promise<string | null>;
   planAudio(options: AudioPlanOptions): Promise<AudioPlan>;

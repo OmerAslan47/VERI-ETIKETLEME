@@ -5,7 +5,7 @@ Dosya, modül, kayıt girdisi veya dil anahtarı değiştiren her iş bu dosyay�
 
 ## Proje
 Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8 + React 19 + TypeScript 7.
-7 dil (Arapça sağdan sola), açık ve koyu tema. Çalışan özellikler: videodan kare ayırma ve ses kesme/hazırlama (`data-prep`). Diğer modüller bilinçli olarak boş (kurallar: `AGENTS.md`).
+7 dil (Arapça sağdan sola), açık ve koyu tema. Çalışan özellikler: videodan kare ayırma, ses kesme/hazırlama ve YOLO ↔ COCO dönüştürme (`data-prep`). Diğer modüller bilinçli olarak boş (kurallar: `AGENTS.md`).
 
 ## Nasıl çalışır
 1. `electron/main.js` pencereyi açar; `dist/index.html` (geliştirmede Vite sunucusu) yüklenir.
@@ -21,15 +21,19 @@ Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8
 | `npm run dev` | Vite geliştirme sunucusunu açar ve masaüstü penceresini ona bağlar. Pencere kapanınca sunucu da kapanır. |
 | `npm run build` | Ön yüz ve Node tarafı tip kontrolü, ardından `dist/` üretimi. |
 | `npm start` | Derlenmiş `dist/` ile masaüstü uygulamasını açar (önce `npm run build`). |
-| `npm test` | Kayıt, dil, öneri kuralı ve gerçek ffmpeg ile kare ayırma ve ses kesme testleri (Node'un yerleşik test koşucusu). ffmpeg yoksa ffmpeg testleri atlanır ve "skipped" olarak raporlanır. |
+| `npm test` | Kayıt, dil, öneri kuralı ve gerçek ffmpeg ile kare ayırma, ses kesme ve biçim dönüştürme testleri (Node'un yerleşik test koşucusu). ffmpeg yoksa ffmpeg testleri atlanır ve "skipped" olarak raporlanır. |
 
 ## Dosya haritası
 | Yol | Sorumluluk |
 |---|---|
 | `electron/main.js` | Masaüstü penceresi (Electron ana süreç). Köprüyü (`preload.cjs`) yükler ve kare ayırma IPC'sini kaydeder. En küçük boyut 800×560; pencere çizilince görünür. Electron'un İngilizce menü çubuğu gizli, kısayolları menüde tanımlı kalır. Yeni pencere açmayı ve uygulama dışındaki adrese yönlenmeyi engeller. |
-| `electron/preload.cjs` | Köprü: `window.bridge` (kare ayırma ve ses kesme çağrıları). Ekran dosya yolu göndermez. |
+| `electron/preload.cjs` | Köprü: `window.bridge` (kare ayırma, ses kesme ve biçim dönüştürme çağrıları). Ekran dosya yolu göndermez. |
 | `electron/ffmpeg.js` | ffmpeg/ffprobe başlatma (`start`), `FFMPEG_DIR` desteği ve eksik ikili dosyada `FFMPEG_NOT_FOUND`; kare ve ses modüllerinin ortak kodu. |
 | `electron/audio.js` | Ses işleri (Electron'suz, Node testli): `probeAudio`, `fixedSegments`, `detectSilences` (ffmpeg silencedetect), `soundSegments`, `exportSegments` (16-bit PCM WAV + `manifest.jsonl`). |
+| `electron/convert.js` | Biçim dönüştürme (Electron'suz, Node testli): ara veri seti, `readCoco`, `readYolo`, `writeYolo`, `writeCoco`, `parseNames`/`readClassNames` (data.yaml, classes.txt), `imageSize` (PNG/JPEG başlığı + EXIF yönü, diğerleri ffprobe), uyarı sayaçları (`WARNINGS`). |
+| `electron/convert-ipc.js` | Dönüştürme IPC'si: kaynak seçip okuma (COCO JSON dosyası ya da YOLO klasörü), kayıt yeri, dönüştürme, ilerleme (`convert:progress`) ve durdurma (`convert:cancel`), çıktı klasörünü açma; başarısız ya da durdurulan dönüştürmede açtığı klasörü siler. |
+| `electron/fixtures/data-yaml.json` | PyYAML 6 ile bir kez üretilmiş 186 data.yaml metni (yaml.dump, allow_unicode, kaydırılmış akış listesi, Ultralytics safe_dump, Roboflow repr listesi) ve her biri için yaml.safe_load'un okuduğu adlar; `convert.test.js` kullanır. |
+| `electron/convert.test.js` | ffmpeg ile üretilen gerçek görüntülerle ve uç durumlu bir COCO dosyasıyla testler: sınıf eşleme, her uyarı türü, klasör dışına yazmama, aynı adlı etiketler, görüntü boyutu ve EXIF, data.yaml biçimleri (PyYAML/Ultralytics yazımları, kaçışlı adların gidiş-dönüşü), bozuk COCO girdileri, bölümlü YOLO düzeni, JPEG/PNG başlık uç durumları, poligon kipi, Windows'ta geçersiz adlar, COCO → YOLO → COCO gidiş-dönüşü, PyYAML derlemi, iki yönde rastgele (tohumlu) gidiş-dönüş, OBB/poz/güven skorlu satırlar, ilerleme ve durdurma, arka plan görüntüleri, Türkçe adlar ve NTFS büyük/küçük harf kuralı. |
 | `electron/audio-ipc.js` | Ses IPC'si: dosya/klasör seçme, parça planı (`audio:plan`), dışa aktarma, durdurma, çıktı klasörünü açma; ekrandan gelen ayarları doğrular. |
 | `electron/audio.test.js` | Gerçek ffmpeg ile üretilen sesle testler: sabit ve sessizlik planı, 16 kHz mono parçaların süresi, manifest, parçalar arasında durdurma, hata kodları. |
 | `electron/frames-ipc.js` | Kare ayırma IPC'si: dosya/klasör seçme pencereleri, seçili video ve kayıt yerini ana süreçte tutar, ekrandan gelen sayıyı ve biçimi doğrular, iş sürerken yeni seçimi reddeder, ilerlemeyi gönderir, durdurur, hiç kare yazılmazsa açtığı klasörü siler, çıktı klasörünü açar. |
@@ -52,7 +56,8 @@ Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8
 | `src/modules/registry.ts` | Tüm modül slotlarının listesi (`MODULES`). Menü sırası dizi sırasıdır. |
 | `src/modules/registry.test.ts` | Kayıt kuralları: benzersiz kebab-case id ve slotlar, her `src/modules/` klasörü kendi id'siyle kayıtlı, her kategoride en az bir modül, `routing` her etiketleme modülü için aynı sırada bir ajan slotu taşır. |
 | `src/modules/<id>/index.ts` | Bir modül slotunun manifesti (aşağıdaki tablo). |
-| `src/modules/data-prep/Screen.tsx` | Veri hazırlama sayfası: başlık, `FramesTool`, `AudioTool` ve kalan planlı slotlar. |
+| `src/modules/data-prep/Screen.tsx` | Veri hazırlama sayfası: başlık, `FramesTool`, `AudioTool`, `ConvertTool` ve kalan planlı slotlar. |
+| `src/modules/data-prep/ConvertTool.tsx` | YOLO ↔ COCO dönüştürme aracı: yön, kaynak özeti, uyarı listesi, poligon seçeneği, ilerleme çubuğu ve durdurma, sonuç. |
 | `src/modules/data-prep/FramesTool.tsx` | Videodan kare ayırma aracı. Durumu bileşen dışında tutulur; iş sürerken başka modüle geçip dönmek hiçbir şey kaybettirmez. |
 | `src/modules/data-prep/AudioTool.tsx` | Ses kesme ve hazırlama aracı (aynı durum kalıbı, tek başlat/durdur düğmesi). |
 | `src/modules/data-prep/suggest.ts` | Süreye göre kare sayısı önerisi (`suggestFrames`); testi `suggest.test.ts`. |
@@ -79,7 +84,7 @@ Veri etiketleme için eklenti tabanlı masaüstü uygulama: Electron 45 + Vite 8
 | `pointcloud-3d` | labeling | 3B ve nokta bulutu etiketleme | bbox-3d, segmentation-3d, mesh | boş |
 | `video` | labeling | Video etiketleme | temporal-action, object-tracking, spatiotemporal | boş |
 | `text-multimodal` | labeling | Metin, çok kipli (VLM) ve diğer türler | nlp, vlm-agent, time-series, preference | boş |
-| `data-prep` | local | Veri hazırlama, format/şema dönüştürme | frame-extract, audio-cut, format-3d, prelabel-hooks, format-convert, class-map | `frame-extract` ve `audio-cut` hazır, diğerleri boş |
+| `data-prep` | local | Veri hazırlama, format/şema dönüştürme | frame-extract, audio-cut, format-3d, prelabel-hooks, format-convert, class-map | `frame-extract`, `audio-cut` ve `format-convert` hazır, diğerleri boş |
 | `quality` | local | Temizlik, benzerlik ve kalite denetimi | duplicates, split-leakage, label-consistency, class-balance, threshold | boş |
 | `versioning` | local | Sürüm, durum ve yerel kayıt takibi | review-status, history, local-save | boş |
 | `routing` | routing | Modaliteye göre yönlendirme/destek ajanı (model eğitmez) | image-2d, audio, pointcloud-3d, video, text-multimodal | boş |
@@ -104,9 +109,20 @@ Tasarım, bu işi yapan araçların ortak yapısını izler (LosslessCut: ffmpeg
 5. Durdurma parçalar arasında olur; yazılan her parça eksiksizdir.
 6. Hata kodları: `FFMPEG_NOT_FOUND`, `AUDIO_UNREADABLE`, `EXPORT_FAILED`. IPC kanalları: `audio:pick`, `audio:pick-output`, `audio:plan`, `audio:export`, `audio:cancel`, `audio:open-output`, ilerleme olayı `audio:progress`.
 
+## YOLO ↔ COCO dönüştürme (`data-prep` / `format-convert`)
+Tasarım, güncel dönüştürücülerin ortak mimarisini izler (Datumaro/CVAT: Importer → Extractor → ortak `Dataset` → Converter; FiftyOne: biçim başına içe ve dışa aktarıcı; Ultralytics `convert_coco`): biçim başına bir okuyucu ara veri setini doldurur, biçim başına bir yazıcı onu dosyalara çevirir. Yeni bir biçim = bir okuyucu + bir yazıcı.
+- Ara veri seti: `{ categories, images: [{ file, width, height, objects: [{ category, bbox (piksel), polygon? }] }], warnings }`.
+- COCO okuma: nesne algılama JSON'u (`images`, `annotations`, `categories`; baştaki BOM sorun değil). Altyazı gibi başka COCO dosyaları, kimliği, dosya adı ya da sınıf adı olmayan girdiler ve tekrarlanan kimlikler reddedilir (`CONVERT_INVALID`), çünkü etiketler yanlış görüntüye ya da sınıfa giderdi. Sınıf id'leri id sırasıyla 0, 1, 2 … olur (metin olarak yazılmış sayılar da sayı sırasıyla). `iscrowd` bölgeler atlanır (Ultralytics gibi); RLE maskelerden yalnızca kutu alınır; çok parçalı poligonun en büyük parçası alınır; 3 noktadan az ya da tek sayıda koordinatlı poligon atılır, kutusu kalır; kutular görüntüye kırpılır.
+- YOLO okuma: etiket dosyası Ultralytics gibi aranır: yoldaki son `images` klasörü `labels` olur (`images/train/a.jpg` → `labels/train/a.txt`; bölümlü düzende `train/images/a.jpg` → `train/labels/a.txt`), bulunamazsa düz bir görüntü klasörünün yanındaki `labels/` ya da görüntünün yanındaki `.txt`. Sınıf adları `data.yaml` `names` anahtarından (PyYAML ve Ultralytics biçimleri: numara eşlemesi, girintili ya da girintisiz liste, tek ya da çok satırlı `[…]`/`{…}`, 80 sütunda alt satıra kaydırılmış uzun adlar, tırnaklı adlar ve YAML kaçışları (PyYAML varsayılanı `ç`), yorum ve boş satırlar, BOM; okunamayan biçimde ad tahmin edilmez, `NO_CLASSES` verilir) ya da `classes.txt`/`obj.names`. Satırlar kutu (`c cx cy w h`) ya da poligon (`c x1 y1 …`; OBB satırının 4 köşesi de poligon olarak okunur); poz veri setinde (`data.yaml` `kpt_shape`, her YAML biçiminde; iki pozitif tam sayı değilse `CONVERT_INVALID`) tutulan kutu alınır, noktalar atlanır (`keypoints`); güven skorlu tahmin satırı (`c cx cy w h conf`) `badBox` sayılır; görüntü boyutu PNG/JPEG başlığından (EXIF ile 90° döndürülmüş fotoğraflarda en/boy yer değiştirir), diğer biçimlerde ffprobe ile.
+- YOLO yazma: yeni `<kaynak>_yolo` klasörüne her görüntü için Ultralytics'in arayacağı yerde bir etiket dosyası (nesnesiz görüntüye boş dosya): `labels/…/<görüntü adı>.txt`, dosya yolunda `images` klasörü varsa onun yanındaki `labels/` (`train/images/a.jpg` → `train/labels/a.txt`; böylece bölümlü düzen gidiş-dönüşte korunur) ve `data.yaml` (`nc`, `names`; eğitim için `path`/`train`/`val` kullanıcı ekler). Görüntüler kopyalanmaz. Dosya adındaki sürücü harfi ve `..` atılır; Windows'ta geçersiz karakter içeren adlar atlanır. Poligon seçeneği açıkken poligonu olmayan nesnenin kutusu 4 köşeli poligon olarak yazılır: Ultralytics bir dosyada tek poligon satırı görünce tüm satırları poligon sayar.
+- COCO yazma: yeni `<kaynak>_coco` klasörüne tek `annotations.json`; kategori id'leri 1'den başlar, koordinatlar 2 ondalık. Dosya yalnız ASCII'dir (Türkçe harfler JSON kaçışıyla, Python json.dump gibi): pycocotools dosyayı Windows kod sayfasıyla (cp1254) açar ve ham UTF-8 adları bozar. `data.yaml` ise Ultralytics gibi UTF-8 kalır (Ultralytics UTF-8 okur, kullanıcı elle düzenler).
+- Atlanan ya da sadeleştirilen her şey uyarı olarak sayılır ve ekranda gösterilir: `missingImage`, `unknownClass`, `badBox`, `badPolygon`, `crowd`, `rle`, `keypoints`, `multiPolygon`, `noSize`, `noLabels`, `duplicateName`, `badName`, `boxPolygon`.
+- Hata kodları: `CONVERT_INVALID`, `NO_CLASSES`, `CONVERT_FAILED`; durdurma `CANCELLED` (ekranda "durduruldu"). IPC kanalları: `convert:pick`, `convert:pick-output`, `convert:run`, `convert:cancel`, `convert:open-output`, ilerleme olayı `convert:progress`.
+- Uzun işler: YOLO klasörü okuma ve YOLO yazma görüntü başına ilerleme bildirir ve durdurulabilir; durdurulan iş hiçbir şey bırakmaz (yazılan klasör silinir). Ana süreç bu sırada yanıt verir (4.000 görüntüde olay döngüsü gecikmesi en çok 16 ms, ölçüldü). COCO dosyası `JSON.parse` ile tek seferde ayrıştırılır: 95 MB'lık dosya ana süreci 0,5–1,3 sn tutar (üç ölçüm); bu sürede pencere taşınamaz ve durdurma bekler.
+
 ## Dil dosyaları (i18n)
 - Diller: `tr` (kaynak, varsayılan), `en`, `zh`, `ru`, `hi`, `de`, `ar`. Seçicide her dil kendi adıyla görünür.
-- Anahtarlar: `app.*`, `nav.*`, `lang.*`, `theme.*`, `placeholder.*`, `category.<kategori>`, `module.<id>.title`, `module.<id>.desc`, `module.<id>.slot.<slot>`. `module.*` adları kayda aittir (test fazlasını reddeder); gerçek ekranların metinleri `screen.<id>.<ad>` kullanır (şu an `screen.data-prep.*`; ses aracı `screen.data-prep.audio.*`).
+- Anahtarlar: `app.*`, `nav.*`, `lang.*`, `theme.*`, `placeholder.*`, `category.<kategori>`, `module.<id>.title`, `module.<id>.desc`, `module.<id>.slot.<slot>`. `module.*` adları kayda aittir (test fazlasını reddeder); gerçek ekranların metinleri `screen.<id>.<ad>` kullanır (şu an `screen.data-prep.*`; ses aracı `screen.data-prep.audio.*`, dönüştürme aracı `screen.data-prep.convert.*`).
 - Sayılar `fill(metin, { ad: değer })` ile `{ad}` yer tutucularına yazılır ve `Intl.NumberFormat(dil)` ile biçimlenir. İngilizce, Almanca, Rusça ve Arapçada çoğul çekim hatası olmasın diye sayı iki noktadan sonra gelir ("Kaydedilen kare: {count}" kalıbı).
 - Yeni metin: önce `tr.ts`, sonra diğer 6 dil (skill: `add-i18n-key`). Bileşen içine metin yazılmaz; `t('anahtar')` kullanılır.
 - `ar` seçilince `<html dir="rtl">`: yerleşim aynalanır, menü sağa geçer. CSS'te sol/sağ yerine mantıksal özellikler kullanılır; dosya yolları `<bdi dir="ltr">` içinde gösterilir.
@@ -134,4 +150,5 @@ Tasarım, bu işi yapan araçların ortak yapısını izler (LosslessCut: ffmpeg
 - [x] Adım 3: kenar çubuğu menüsü, ortak yer tutucu ekran, gerçek ekran kayıt noktası, yönlendirme ajanı sözleşmesi, açık/koyu tema.
 - [x] Adım 4: bu harita ve teslim özeti.
 - [x] Özellik: videodan kare ayırma (`data-prep/frame-extract`): elle kare sayısı, süreye göre öneri, durdurma, 7 dil.
+- [x] Özellik: YOLO ↔ COCO dönüştürme (`data-prep/format-convert`): kutu ve poligon, uyarı raporu, 7 dil.
 - [x] Özellik: ses kesme ve hazırlama (`data-prep/audio-cut`): sabit uzunluk ya da sessizlikten bölme, 16 kHz mono WAV, manifest, 7 dil.

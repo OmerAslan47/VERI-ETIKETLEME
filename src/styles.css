@@ -319,6 +319,13 @@ button.primary {
   accent-color: var(--accent);
 }
 
+.warnings {
+  margin: 4px 0 0;
+  padding-inline-start: 20px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .result p {
   margin: 0 0 8px;
 }
