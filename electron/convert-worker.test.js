@@ -6,6 +6,7 @@ import path from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { after, test } from 'node:test';
 import { Worker } from 'node:worker_threads';
+import { parseNames } from './convert.js';
 
 const root = mkdtempSync(path.join(tmpdir(), 'convert-worker-test-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -123,6 +124,75 @@ test('a stop reaches the worker mid-read, and a large COCO file no longer holds 
     assert.equal(read.type, 'done');
     assert.equal(read.value.objects, n * 4);
     assert.ok(delay.max / 1e6 < 150, `the calling thread was held ${Math.round(delay.max / 1e6)} ms`);
+  } finally {
+    await worker.terminate();
+  }
+});
+
+test('read returns per-class counts and write with classMap maps without mutating the kept dataset', async () => {
+  const { worker, ask } = start();
+  try {
+    const file = path.join(root, 'classmap_src.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        images: [
+          { id: 1, file_name: 'im1.png', width: 20, height: 20 },
+          { id: 2, file_name: 'im2.png', width: 20, height: 20 },
+        ],
+        categories: [
+          { id: 1, name: 'car' },
+          { id: 2, name: 'truck' },
+          { id: 3, name: 'sign' },
+        ],
+        annotations: [
+          { id: 1, image_id: 1, category_id: 1, bbox: [2, 2, 4, 4] },
+          { id: 2, image_id: 1, category_id: 2, bbox: [10, 10, 4, 4] },
+          { id: 3, image_id: 2, category_id: 3, bbox: [4, 4, 4, 4] },
+        ],
+      }),
+    );
+
+    const read = await ask({ type: 'read', from: 'coco', file });
+    assert.equal(read.type, 'done');
+    assert.deepEqual(read.value.classes, [
+      { name: 'car', objects: 1 },
+      { name: 'truck', objects: 1 },
+      { name: 'sign', objects: 1 },
+    ]);
+    worker.postMessage({ type: 'keep' });
+
+    const mappedDir = path.join(root, 'worker_mapped');
+    mkdirSync(mappedDir);
+    const mapped = await ask({
+      type: 'write',
+      target: 'yolo',
+      outDir: mappedDir,
+      polygons: false,
+      classMap: {
+        schemaVersion: 1,
+        rules: { car: 'vehicle', truck: 'vehicle', sign: null },
+        emptyImages: 'drop',
+      },
+    });
+    assert.equal(mapped.type, 'done');
+    assert.equal(mapped.value.images, 1);
+    assert.equal(mapped.value.objects, 2);
+    assert.deepEqual(mapped.value.mapping.classes, [{ name: 'vehicle', objects: 2 }]);
+    assert.equal(mapped.value.mapping.droppedObjects, 1);
+    assert.equal(mapped.value.mapping.becameEmpty, 1);
+    assert.equal(mapped.value.mapping.droppedImages, 1);
+    assert.deepEqual(parseNames(readFileSync(path.join(mappedDir, 'data.yaml'), 'utf8')), ['vehicle']);
+
+    // A later write without classMap still writes the original unmapped dataset.
+    const plainDir = path.join(root, 'worker_plain');
+    mkdirSync(plainDir);
+    const plain = await ask({ type: 'write', target: 'yolo', outDir: plainDir, polygons: false });
+    assert.equal(plain.type, 'done');
+    assert.equal(plain.value.images, 2);
+    assert.equal(plain.value.objects, 3);
+    assert.equal(plain.value.mapping, undefined);
+    assert.deepEqual(parseNames(readFileSync(path.join(plainDir, 'data.yaml'), 'utf8')), ['car', 'truck', 'sign']);
   } finally {
     await worker.terminate();
   }

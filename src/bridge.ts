@@ -67,7 +67,134 @@ export interface ConvertResult {
   outDir: string;
 }
 
+export type PointTarget = 'bin' | 'npy' | 'pcd' | 'ply';
+
+/** Counts of what a point cloud conversion dropped or simplified (see electron/pointcloud.js WARNINGS). */
+export type PointWarnings = Record<
+  'fieldDropped' | 'intensityFilled' | 'nonFinite' | 'typeNarrowed' | 'elementsIgnored' | 'organized' | 'viewpoint' | 'duplicateName',
+  number
+>;
+
+export interface PointSource {
+  name: string;
+  /** Point cloud files found; a folder is not searched below its top level. */
+  frames: number;
+  /** Files per format (the same names as the targets). */
+  formats: Record<PointTarget, number>;
+  /** Suggested column count of .bin files: 5 when every .bin is named *.pcd.bin (nuScenes), else 4. */
+  binColumns: 4 | 5;
+  /** Folder that receives a new <source name>_<target> folder. */
+  outputParent: string;
+}
+
+export interface PointResult {
+  frames: number;
+  points: number;
+  /** Field names as written in the files. */
+  fields: string[];
+  /** Source fields the target could not carry. */
+  dropped: string[];
+  warnings: PointWarnings;
+  outDir: string;
+}
+
+export interface ClassMapSpec {
+  schemaVersion: 1;
+  rules: Record<string, string | null>;
+  targetClasses?: string[];
+  defaultAction?: 'keep' | 'drop';
+  emptyImages?: 'keep' | 'drop';
+}
+
+export interface MapSource {
+  name: string;
+  from: 'coco' | 'yolo';
+  images: number;
+  objects: number;
+  polygons: number;
+  categories: number;
+  classes: { name: string; objects: number }[];
+  collisions: string[][];
+  warnings: ConvertWarnings;
+  /** Folder that receives a new <source name>_mapped_<target> folder. */
+  outputParent: string;
+}
+
+export interface MapPreview {
+  classes: { name: string; objects: number }[];
+  sources: { name: string; objects: number; target: string | null }[];
+  droppedObjects: number;
+  unusedRules: string[];
+  emptyTargets: string[];
+}
+
+export interface MapResult {
+  images: number;
+  objects: number;
+  warnings: ConvertWarnings;
+  mapping: MapPreview & { becameEmpty: number; droppedImages: number };
+  outDir: string;
+}
+
+export type HookTransport = 'http' | 'stdio';
+
+export interface HookInfo {
+  transport: HookTransport;
+  modelId: string;
+  modelVersion: string;
+  runtime?: string;
+  tasks: ('bbox' | 'polygon')[];
+  classes: string[];
+}
+
+export interface PrelabelSource {
+  name: string;
+  images: number;
+  /** Folder that receives a new <source name>_prelabels folder. */
+  outputParent: string;
+}
+
+export type PrelabelWarnings = Record<'noSize' | 'unknownClass' | 'badScore' | 'badBox' | 'badPolygon' | 'hookError', number>;
+
+export interface PrelabelResult {
+  outDir: string;
+  resumed: boolean;
+  skipped: number;
+  images: number;
+  detections: number;
+  belowThreshold: number;
+  total: number;
+  warnings: PrelabelWarnings;
+  hookErrorDetail: string;
+}
+
 export interface Bridge {
+  pickHookScript(filterName?: string): Promise<string | null>;
+  pickHookPython(filterName?: string): Promise<string | null>;
+  connectHook(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<HookInfo>;
+  disconnectHook(): Promise<void>;
+  pickPrelabelSource(): Promise<PrelabelSource | null>;
+  pickPrelabelOutput(): Promise<string | null>;
+  runPrelabel(options: { threshold: number; resume: boolean }): Promise<PrelabelResult>;
+  cancelPrelabel(): Promise<void>;
+  openPrelabelOutput(): Promise<string>;
+  onPrelabelProgress(callback: (progress: { done: number; total: number }) => void): () => void;
+  pickMapSource(options: { from: 'coco' | 'yolo'; filterName: string }): Promise<MapSource | null>;
+  pickMapOutputFolder(): Promise<string | null>;
+  previewClassMap(options: { spec: ClassMapSpec }): Promise<MapPreview>;
+  loadClassMap(options: { filterName: string }): Promise<ClassMapSpec | null>;
+  saveClassMap(options: { spec: ClassMapSpec; filterName: string }): Promise<string | null>;
+  runClassMap(options: { target: 'yolo' | 'coco'; polygons: boolean; spec: ClassMapSpec }): Promise<MapResult>;
+  cancelClassMap(): Promise<void>;
+  openMapOutputFolder(): Promise<string>;
+  onMapProgress(callback: (progress: { done: number; total: number }) => void): () => void;
+  pickPointSource(options: { folder: boolean; filterName: string }): Promise<PointSource | null>;
+  pickPointOutputFolder(): Promise<string | null>;
+  runPointConvert(options: { target: PointTarget; binColumns: 4 | 5 }): Promise<PointResult>;
+  cancelPointConvert(): Promise<void>;
+  /** done of total bytes read; total 0 right after the start. */
+  onPointProgress(callback: (progress: { done: number; total: number }) => void): () => void;
+  openPointOutputFolder(): Promise<string>;
   pickConvertSource(options: { from: 'coco' | 'yolo'; filterName: string }): Promise<ConvertSource | null>;
   pickConvertOutputFolder(): Promise<string | null>;
   runConvert(options: { polygons: boolean }): Promise<ConvertResult>;

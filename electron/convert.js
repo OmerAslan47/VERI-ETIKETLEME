@@ -227,7 +227,7 @@ const isDir = (p) => stat(p).then((s) => s.isDirectory(), () => false);
  * Image paths under root, relative to it, unsorted.
  * @param {string} root @param {string} [rel] @param {string[]} [found] @param {AbortSignal} [signal]
  */
-async function listImages(root, rel = '', found = [], signal) {
+export async function listImages(root, rel = '', found = [], signal) {
   if (signal?.aborted) throw new Error('CANCELLED'); // a deep folder tree can take a while to walk
   for (const entry of await readdir(path.join(root, rel), { withFileTypes: true })) {
     const child = path.join(rel, entry.name);

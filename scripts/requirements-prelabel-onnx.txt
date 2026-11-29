@@ -1,0 +1,5 @@
+# Only for scripts/prelabel-hook-onnx.py: neither the app nor `npm test` needs these.
+# Pinned versions verified to have Python 3.12 Windows x64 (cp312-win_amd64) wheels on PyPI (2026-11-29).
+onnxruntime==1.32.0
+numpy==2.5.5
+pillow==13.0.0

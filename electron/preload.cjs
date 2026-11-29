@@ -49,4 +49,61 @@ contextBridge.exposeInMainWorld('bridge', {
     ipcRenderer.on('convert:progress', listener);
     return () => ipcRenderer.removeListener('convert:progress', listener);
   },
+
+  /** @param {{ folder: boolean, filterName: string }} options */
+  pickPointSource: (options) => ipcRenderer.invoke('pointcloud:pick', options),
+  pickPointOutputFolder: () => ipcRenderer.invoke('pointcloud:pick-output'),
+  /** @param {{ target: 'bin' | 'npy' | 'pcd' | 'ply', binColumns: 4 | 5 }} options */
+  runPointConvert: (options) => ipcRenderer.invoke('pointcloud:run', options),
+  cancelPointConvert: () => ipcRenderer.invoke('pointcloud:cancel'),
+  openPointOutputFolder: () => ipcRenderer.invoke('pointcloud:open-output'),
+  /** @param {(progress: { done: number, total: number }) => void} callback */
+  onPointProgress: (callback) => {
+    /** @param {unknown} _event @param {{ done: number, total: number }} progress */
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('pointcloud:progress', listener);
+    return () => ipcRenderer.removeListener('pointcloud:progress', listener);
+  },
+
+  /** @param {{ from: 'coco' | 'yolo', filterName: string }} options */
+  pickMapSource: (options) => ipcRenderer.invoke('classmap:pick', options),
+  pickMapOutputFolder: () => ipcRenderer.invoke('classmap:pick-output'),
+  /** @param {{ spec: object }} options */
+  previewClassMap: (options) => ipcRenderer.invoke('classmap:preview', options),
+  /** @param {{ filterName: string }} options */
+  loadClassMap: (options) => ipcRenderer.invoke('classmap:load-map', options),
+  /** @param {{ spec: object, filterName: string }} options */
+  saveClassMap: (options) => ipcRenderer.invoke('classmap:save-map', options),
+  /** @param {{ target: 'yolo' | 'coco', polygons: boolean, spec: object }} options */
+  runClassMap: (options) => ipcRenderer.invoke('classmap:run', options),
+  cancelClassMap: () => ipcRenderer.invoke('classmap:cancel'),
+  openMapOutputFolder: () => ipcRenderer.invoke('classmap:open-output'),
+  /** @param {(progress: { done: number, total: number }) => void} callback */
+  onMapProgress: (callback) => {
+    /** @param {unknown} _event @param {{ done: number, total: number }} progress */
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('classmap:progress', listener);
+    return () => ipcRenderer.removeListener('classmap:progress', listener);
+  },
+
+  /** @param {string} [filterName] */
+  pickHookScript: (filterName) => ipcRenderer.invoke('prelabel:pick-script', { filterName }),
+  /** @param {string} [filterName] */
+  pickHookPython: (filterName) => ipcRenderer.invoke('prelabel:pick-python', { filterName }),
+  /** @param {{ transport: 'http', url: string } | { transport: 'stdio' }} options */
+  connectHook: (options) => ipcRenderer.invoke('prelabel:connect', options),
+  disconnectHook: () => ipcRenderer.invoke('prelabel:disconnect'),
+  pickPrelabelSource: () => ipcRenderer.invoke('prelabel:pick-source'),
+  pickPrelabelOutput: () => ipcRenderer.invoke('prelabel:pick-output'),
+  /** @param {{ threshold: number, resume: boolean }} options */
+  runPrelabel: (options) => ipcRenderer.invoke('prelabel:run', options),
+  cancelPrelabel: () => ipcRenderer.invoke('prelabel:cancel'),
+  openPrelabelOutput: () => ipcRenderer.invoke('prelabel:open-output'),
+  /** @param {(progress: { done: number, total: number }) => void} callback */
+  onPrelabelProgress: (callback) => {
+    /** @param {unknown} _event @param {{ done: number, total: number }} progress */
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('prelabel:progress', listener);
+    return () => ipcRenderer.removeListener('prelabel:progress', listener);
+  },
 });

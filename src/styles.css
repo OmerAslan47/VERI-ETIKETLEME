@@ -272,6 +272,12 @@ button.primary {
   width: 9em;
 }
 
+/* A select is as wide as its longest option and cannot wrap; in a narrow window it shrinks to the row instead of
+   overflowing it (the open list still shows every option in full). */
+.field select {
+  max-width: 100%;
+}
+
 .path {
   overflow-wrap: anywhere;
 }
@@ -328,4 +334,122 @@ button.primary {
 
 .result p {
   margin: 0 0 8px;
+}
+
+/* Class mapping table, notices and preview list (logical properties only). */
+.map-notice {
+  margin-block-start: 16px;
+  padding-block: 12px;
+  padding-inline: 16px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+
+.map-notice p {
+  margin: 0;
+}
+
+.map-notice ul {
+  margin-block: 6px 0;
+  margin-inline: 0;
+  padding-inline-start: 20px;
+}
+
+.table-wrap {
+  margin-block-start: 16px;
+  overflow-x: auto;
+  max-inline-size: 100%;
+}
+
+.map-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+}
+
+.map-table caption {
+  margin-block-end: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: start;
+}
+
+.map-table th,
+.map-table td {
+  padding-block: 8px;
+  padding-inline: 6px;
+  border-block-end: 1px solid var(--border);
+  text-align: start;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.map-table th {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.map-table input[type='text'] {
+  inline-size: 100%;
+  min-inline-size: 96px;
+}
+
+.map-table input[type='checkbox'] {
+  min-block-size: auto;
+  inline-size: 18px;
+  block-size: 18px;
+  accent-color: var(--accent);
+}
+
+.map-preview {
+  margin-block-start: 16px;
+}
+
+.map-preview h3 {
+  margin-block: 0 6px;
+  margin-inline: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.map-list {
+  margin-block: 4px 8px;
+  margin-inline: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.map-list li {
+  overflow-wrap: anywhere;
+}
+
+/* Pre-labeling hooks (logical properties only). */
+.field input.url-input {
+  flex: 1 1 220px;
+  inline-size: auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.prelabel-status {
+  margin-block: 16px 0;
+  margin-inline: 0;
+  font-weight: 600;
+}
+
+.prelabel-classes {
+  margin-block-start: 12px;
+}
+
+.prelabel-classes summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.prelabel-section {
+  margin-block-start: 20px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--border);
 }

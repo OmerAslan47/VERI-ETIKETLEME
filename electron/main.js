@@ -4,8 +4,11 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { registerAudioHandlers } from './audio-ipc.js';
+import { registerClassMapHandlers } from './class-map-ipc.js';
 import { registerConvertHandlers } from './convert-ipc.js';
 import { registerFrameHandlers } from './frames-ipc.js';
+import { registerPointCloudHandlers } from './pointcloud-ipc.js';
+import { registerPrelabelHandlers } from './prelabel-ipc.js';
 
 const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
 
@@ -34,6 +37,9 @@ app.whenReady().then(() => {
   registerFrameHandlers();
   registerAudioHandlers();
   registerConvertHandlers();
+  registerPointCloudHandlers();
+  registerClassMapHandlers();
+  registerPrelabelHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

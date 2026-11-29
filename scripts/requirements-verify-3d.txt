@@ -1,0 +1,6 @@
+# Only for scripts/verify-3d.py: neither the app nor `npm test` needs these (about 3 MB).
+# numpy comes from the system Python: make the venv with --system-site-packages (last passed with numpy 2.2.6).
+plyfile==1.1.5
+pypcd4==1.5.1
+pydantic==2.14.3
+python-neo-lzf==0.3.5
