@@ -410,7 +410,12 @@ export function stdioHook({ command, args, cwd, timeoutMs = HOOK_TIMEOUT_MS }) {
   return {
     async info() {
       const data = await ask({ op: 'info' });
-      return validateInfo(data);
+      try {
+        return validateInfo(data);
+      } catch (err) {
+        close(); // like any invalid reply: the process is stopped and the hook is not used again
+        throw err;
+      }
     },
     async predict(request) {
       return ask({ op: 'predict', ...request });

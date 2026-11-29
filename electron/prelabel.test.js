@@ -856,7 +856,7 @@ test('Python stdio hook errors: immediate exit with stderr, non-JSON reply, erro
   }
 });
 
-test('Python stdio hook: chatty stdout and extra post-info lines close hook and never misalign replies', { skip: skipPyOnly }, async () => {
+test('Python stdio hook: chatty stdout, extra post-info lines and invalid info close the hook and never misalign replies', { skip: skipPyOnly }, async () => {
   const workDir = mkdtempSync(path.join(root, 'py-chatty-'));
   const dummyReq = (/** @type {string} */ imageId) => ({
     schemaVersion: /** @type {const} */ (1),
@@ -924,6 +924,27 @@ for line in sys.stdin:
     await assert.rejects(() => extraHook.predict(dummyReq('b.png')));
   } finally {
     extraHook.close();
+  }
+
+  // 3. Info that is valid JSON but breaks the contract (empty modelId): the hook is closed, a later request is not sent
+  const badInfoScript = path.join(workDir, 'bad_info.py');
+  writeFileSync(
+    badInfoScript,
+    `import json, sys
+for line in sys.stdin:
+    info = json.loads(line).get("op") == "info"
+    reply = {"schemaVersion": 1, "modelId": "" if info else "m", "modelVersion": "1"} | ({} if info else {"detections": []})
+    sys.stdout.write(json.dumps(reply) + "\\n")
+    sys.stdout.flush()
+`,
+    'utf8',
+  );
+  const badInfoHook = stdioHook({ command: 'py', args: ['-3.12', '-u', badInfoScript, '--stdio'], cwd: workDir });
+  try {
+    await assert.rejects(() => badInfoHook.info(), /^Error: HOOK_INVALID_RESPONSE$/);
+    await assert.rejects(() => badInfoHook.predict(dummyReq('a.png')), /^Error: HOOK_UNREACHABLE/);
+  } finally {
+    badInfoHook.close();
   }
 });
 

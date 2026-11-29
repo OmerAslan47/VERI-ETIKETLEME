@@ -113,8 +113,10 @@ export function registerPrelabelHandlers() {
           : ['py', '-3.12', '-u', scriptPath, '--stdio'];
         nextHook = stdioHook({ command, args, cwd: path.dirname(scriptPath) });
       }
-      const info = validateInfo(await nextHook.info());
+      // Kept before it answers `info` (it may still be loading a model), so will-quit closes it too; `run` also needs
+      // hookInfo, which is set only once the info is valid.
       hook = nextHook;
+      const info = validateInfo(await nextHook.info());
       hookInfo = info;
       return {
         transport,

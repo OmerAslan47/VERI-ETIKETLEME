@@ -31,6 +31,7 @@ export function registerAudioHandlers() {
     if (picked.canceled) return null;
     const file = picked.filePaths[0];
     const info = await probeAudio(file);
+    if (job) return null; // an export started while the dialog was open; it keeps the file and plan it was given
     audio = { file, info };
     plan = null;
     outputParent = path.dirname(file);
@@ -54,7 +55,7 @@ export function registerAudioHandlers() {
     if (mode === 'fixed' && inRange(lengthSec, 1, 600)) plan = fixedSegments(durationSec, lengthSec);
     else if (mode === 'silence' && inRange(noiseDb, -90, -10) && inRange(minSilenceSec, 0.1, 10)) {
       const silences = await detectSilences(current.file, { noiseDb, minSilenceSec, offsetSec: current.info.offsetSec });
-      if (audio !== current) throw new Error('EXPORT_FAILED'); // another file was picked meanwhile
+      if (audio !== current || job) throw new Error('EXPORT_FAILED'); // another file was picked, or an export started, meanwhile
       plan = soundSegments(durationSec, silences);
     } else throw new Error('EXPORT_FAILED');
     // A loop, not Math.min(...lengths): very long plans would overflow the call stack.
