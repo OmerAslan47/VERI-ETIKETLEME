@@ -674,3 +674,62 @@ test('extra edge cases: >1 MiB no-header, fs ENOENT propagation, all warnings & 
   ac.abort();
   await assert.rejects(writePointCloud(pz, tmp('never.ply'), 'ply', { signal: ac.signal }), { message: 'CANCELLED' });
 });
+
+test('finalizeCloud prefers exact intensity (any case) over earlier alias and keeps field names unique', async () => {
+  const pcd = tmp('alias-before-int.pcd');
+  writeFileSync(pcd, [
+    'VERSION 0.7',
+    'FIELDS x y z reflectance intensity',
+    'SIZE 4 4 4 4 4',
+    'TYPE F F F F F',
+    'COUNT 1 1 1 1 1',
+    'WIDTH 2',
+    'HEIGHT 1',
+    'POINTS 2',
+    'DATA ascii',
+    '1 2 3 0.1 0.9',
+    '4 5 6 0.2 0.8',
+  ].join('\n') + '\n');
+  const cloud = await readPointCloud(pcd);
+  assert.deepEqual(cloud.fields.map((f) => f.name), ['x', 'y', 'z', 'reflectance', 'intensity']);
+  assert.deepEqual(col(cloud, 'reflectance').map((v) => Math.round(v * 10)), [1, 2]);
+  assert.deepEqual(col(cloud, 'intensity').map((v) => Math.round(v * 10)), [9, 8]);
+
+  const outPcd = tmp('alias-before-int-out.pcd');
+  await writePointCloud(cloud, outPcd, 'pcd');
+  assert.match(readFileSync(outPcd, 'latin1'), /FIELDS x y z reflectance intensity\n/);
+
+  const outPly = tmp('alias-before-int-out.ply');
+  await writePointCloud(cloud, outPly, 'ply');
+  assert.match(readFileSync(outPly, 'latin1'), /property float reflectance\nproperty float intensity\n/);
+
+  const outBinDir = tmp('alias-before-int-bin');
+  mkdirSync(outBinDir);
+  const sum = await convertPointClouds([pcd], outBinDir, { target: 'bin' });
+  assert.deepEqual(sum.fields, ['x', 'y', 'z', 'intensity']);
+  assert.deepEqual(sum.dropped, ['reflectance']);
+  const backBin = await readPointCloud(path.join(outBinDir, `${outputBase(pcd)}.bin`));
+  assert.deepEqual(col(backBin, 'intensity').map((v) => Math.round(v * 10)), [9, 8]);
+
+  const outNpy = tmp('alias-before-int-out.npy');
+  const wrNpy = await writePointCloud(cloud, outNpy, 'npy');
+  assert.deepEqual(wrNpy.fields, ['x', 'y', 'z', 'intensity']);
+  assert.deepEqual(wrNpy.dropped, ['reflectance']);
+  const backNpy = await readPointCloud(outNpy);
+  assert.deepEqual(col(backNpy, 'intensity').map((v) => Math.round(v * 10)), [9, 8]);
+
+  // Case-insensitive exact 'INTENSITY' after alias 'i'
+  const ply = tmp('alias-before-upper-int.ply');
+  writeFileSync(ply, makePly(
+    [
+      { name: 'x', type: 'float' }, { name: 'y', type: 'float' }, { name: 'z', type: 'float' },
+      { name: 'i', type: 'float' }, { name: 'INTENSITY', type: 'float' },
+    ],
+    [[1, 2, 3, 5, 42]],
+    'ascii',
+  ));
+  const cloudUpper = await readPointCloud(ply);
+  assert.deepEqual(cloudUpper.fields.map((f) => f.name), ['x', 'y', 'z', 'i', 'intensity']);
+  assert.deepEqual(col(cloudUpper, 'i'), [5]);
+  assert.deepEqual(col(cloudUpper, 'intensity'), [42]);
+});

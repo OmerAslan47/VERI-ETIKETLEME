@@ -58,6 +58,34 @@ test('extractFrames writes PNG and handles % in the folder name', { skip }, asyn
   assert.deepEqual(readdirSync(outDir), ['frame_000001.png', 'frame_000002.png', 'frame_000003.png']);
 });
 
+test('a turned video reports its upright size, a longer soundtrack does not stretch it, and the first video stream is read', { skip }, async () => {
+  /** @param {string} file @returns {[number, number]} */
+  const pngSize = (file) => {
+    const png = readFileSync(file);
+    return [png.readUInt32BE(16), png.readUInt32BE(20)];
+  };
+  const stored = path.join(root, 'stored.mp4'), turned = path.join(root, 'turned.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=1:size=320x180:rate=10', '-pix_fmt', 'yuv420p', stored]);
+  execFileSync('ffmpeg', ['-v', 'error', '-display_rotation', '90', '-i', stored, '-c', 'copy', turned]);
+  const info = await probeVideo(turned);
+  assert.deepEqual([info.width, info.height], [180, 320]);
+  const turnedDir = await newDir('turned');
+  await extractFrames({ input: turned, outDir: turnedDir, count: 1, total: info.frameCount, format: 'png' });
+  assert.deepEqual(pngSize(path.join(turnedDir, 'frame_000001.png')), [180, 320]);
+
+  const longSound = path.join(root, 'long-sound.mp4'); // 2 s of picture, 20 s of sound
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=2:size=160x120:rate=10', '-f', 'lavfi', '-i', 'sine=d=20',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', longSound]);
+  assert.ok(Math.abs((await probeVideo(longSound)).durationSec - 2) < 0.1);
+
+  const twoStreams = path.join(root, 'two-streams.mkv'); // v:0 320x240 (20 frames), v:1 640x480: ffmpeg alone picks the larger
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=2:size=320x240:rate=10', '-f', 'lavfi', '-i',
+    'testsrc=duration=0.5:size=640x480:rate=10', '-map', '0:v', '-map', '1:v', '-pix_fmt', 'yuv420p', twoStreams]);
+  const twoDir = await newDir('two-streams');
+  assert.deepEqual(await extractFrames({ input: twoStreams, outDir: twoDir, count: 10, total: 20, format: 'png' }), { written: 10, cancelled: false });
+  assert.deepEqual(pngSize(path.join(twoDir, 'frame_000010.png')), [320, 240]);
+});
+
 test('createUniqueDir never reuses an existing folder', async () => {
   const first = await newDir('same');
   const second = await newDir('same');

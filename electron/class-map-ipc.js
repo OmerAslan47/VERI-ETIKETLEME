@@ -145,7 +145,8 @@ export function registerClassMapHandlers() {
     const { signal } = job;
     let outDir = '';
     try {
-      outDir = await createUniqueDir(path.join(outputParent, `${path.parse(source.path).name}_mapped_${target}`));
+      const baseName = source.from === 'yolo' ? path.basename(source.path) : path.parse(source.path).name;
+      outDir = await createUniqueDir(path.join(outputParent, `${baseName}_mapped_${target}`));
       if (signal.aborted) throw new Error('CANCELLED');
       const onProgress = progressTo(event.sender);
       onProgress(0, 0);

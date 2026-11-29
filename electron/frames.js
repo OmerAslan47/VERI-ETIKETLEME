@@ -11,13 +11,14 @@ import { start } from './ffmpeg.js';
 export async function probeVideo(file) {
   const { child, done } = start('ffprobe', [
     '-v', 'error', '-select_streams', 'v:0', '-count_packets',
-    '-show_entries', 'stream=width,height,avg_frame_rate,nb_read_packets:format=duration',
+    '-show_entries', 'stream=width,height,avg_frame_rate,nb_read_packets,duration:stream_side_data=rotation:stream_tags=rotate:format=duration',
     '-of', 'json', file,
   ]);
   let out = '';
   child.stdout.on('data', (d) => (out += d));
   const { code } = await done;
-  /** @type {{ streams?: { width?: number, height?: number, avg_frame_rate?: string, nb_read_packets?: string }[], format?: { duration?: string } }} */
+  /** @type {{ streams?: { width?: number, height?: number, avg_frame_rate?: string, nb_read_packets?: string, duration?: string,
+   *   side_data_list?: { rotation?: number }[], tags?: { rotate?: string } }[], format?: { duration?: string } }} */
   let json = {};
   try {
     json = JSON.parse(out);
@@ -26,9 +27,14 @@ export async function probeVideo(file) {
   const [num, den] = String(stream?.avg_frame_rate ?? '0/0').split('/').map(Number);
   const fps = den ? num / den : 0;
   const frameCount = Number(stream?.nb_read_packets ?? 0);
-  const durationSec = Number(json.format?.duration) || (fps ? frameCount / fps : 0);
+  // The picture's own duration first: the file runs longer when its sound outlasts the video.
+  const durationSec = Number(stream?.duration) || Number(json.format?.duration) || (fps ? frameCount / fps : 0);
   if (code !== 0 || !stream?.width || !stream.height || !(frameCount > 0) || !(durationSec > 0)) throw new Error('VIDEO_UNREADABLE');
-  return { durationSec, fps, width: stream.width, height: stream.height, frameCount };
+  // ffmpeg turns frames upright as it decodes them (display matrix, or the older rotate tag), so a phone video stored
+  // as 320x180 and turned 90° gives 180x320 frames: report the size the frames will have.
+  const rotation = Number(stream.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? stream.tags?.rotate ?? 0);
+  const turned = Math.abs(rotation) % 180 === 90;
+  return { durationSec, fps, width: turned ? stream.height : stream.width, height: turned ? stream.width : stream.height, frameCount };
 }
 
 /**
@@ -69,7 +75,7 @@ export async function extractFrames({ input, outDir, count, total, format, onPro
   const filter = selectFilter(count, total);
   const pattern = path.join(outDir.replaceAll('%', '%%'), `frame_%06d.${format}`);
   const { child, done } = start('ffmpeg', [
-    '-hide_banner', '-loglevel', 'error', '-i', input,
+    '-hide_banner', '-loglevel', 'error', '-i', input, '-map', '0:v:0', // the stream probeVideo measured
     ...(filter ? ['-vf', filter, '-frames:v', String(count)] : []),
     '-fps_mode', 'passthrough',
     ...(format === 'jpg' ? ['-q:v', '2'] : []),

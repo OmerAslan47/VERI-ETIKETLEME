@@ -1,7 +1,7 @@
 // IPC for the data-prep frame tool. The chosen video and output folder live here; the page only sends
 // a frame count and an image format, which are validated before ffmpeg runs.
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { rmdir } from 'node:fs/promises';
+import { rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createUniqueDir, extractFrames, probeVideo } from './frames.js';
 
@@ -56,7 +56,9 @@ export function registerFrameHandlers() {
       else await rmdir(outDir).catch(() => {});
       return { ...result, outDir, requested: count };
     } catch (err) {
-      if (outDir) await rmdir(outDir).catch(() => {}); // removes the folder only if ffmpeg wrote nothing into it
+      // A failed extraction leaves nothing behind: the folder is new (createUniqueDir) and holds only this run's frames.
+      // A stop is not a failure (extractFrames returns) and keeps what was written.
+      if (outDir) await rm(outDir, { recursive: true, force: true }).catch(() => {});
       throw err;
     } finally {
       job = null;

@@ -1,7 +1,7 @@
 // IPC for the data-prep audio tool. The chosen file, output folder and segment plan live here; the page only
 // sends plan settings and output options, which are validated before ffmpeg runs.
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { rmdir } from 'node:fs/promises';
+import { rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { detectSilences, exportSegments, fixedSegments, probeAudio, soundSegments } from './audio.js';
 import { createUniqueDir } from './frames.js';
@@ -53,7 +53,7 @@ export function registerAudioHandlers() {
     const { durationSec } = current.info;
     if (mode === 'fixed' && inRange(lengthSec, 1, 600)) plan = fixedSegments(durationSec, lengthSec);
     else if (mode === 'silence' && inRange(noiseDb, -90, -10) && inRange(minSilenceSec, 0.1, 10)) {
-      const silences = await detectSilences(current.file, { noiseDb, minSilenceSec });
+      const silences = await detectSilences(current.file, { noiseDb, minSilenceSec, offsetSec: current.info.offsetSec });
       if (audio !== current) throw new Error('EXPORT_FAILED'); // another file was picked meanwhile
       plan = soundSegments(durationSec, silences);
     } else throw new Error('EXPORT_FAILED');
@@ -76,14 +76,16 @@ export function registerAudioHandlers() {
     try {
       outDir = await createUniqueDir(path.join(outputParent, `${path.parse(audio.file).name}_audio`));
       const result = await exportSegments({
-        input: audio.file, outDir, segments: plan, sampleRate, mono, signal: job.signal,
-        onProgress: (written) => event.sender.isDestroyed() || event.sender.send('audio:progress', written),
+        input: audio.file, outDir, segments: plan, sampleRate, mono, offsetSec: audio.info.offsetSec, signal: job.signal,
+        onProgress: (done) => event.sender.isDestroyed() || event.sender.send('audio:progress', done),
       });
       if (result.written > 0) lastOutput = outDir;
       else await rmdir(outDir).catch(() => {});
       return { ...result, requested: plan.length, outDir };
     } catch (err) {
-      if (outDir) await rmdir(outDir).catch(() => {}); // removes the folder only if nothing was written into it
+      // A failed export leaves nothing behind: the folder is new (createUniqueDir) and holds only this run's pieces,
+      // which have no manifest. A stop is not a failure and keeps what was written.
+      if (outDir) await rm(outDir, { recursive: true, force: true }).catch(() => {});
       throw err;
     } finally {
       job = null;

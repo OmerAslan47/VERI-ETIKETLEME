@@ -42,9 +42,17 @@ bridge.onPointProgress((progress) => set({ progress }));
 // stopped the run. Anything else (also SOURCE_LOST, a worker that died) counts as a failed conversion.
 function failure(err: unknown): Partial<State> {
   const text = String(err);
-  const code = ERROR_CODES.find((c) => text.includes(c));
-  const rest = code ? text.slice(text.indexOf(code) + code.length) : '';
-  return { error: `screen.data-prep.format3d.error.${code ?? 'PC_FAILED'}` as Key, errorFile: rest.startsWith(':') ? rest.slice(1) : '' };
+  const marker = 'Error: ';
+  const at = text.lastIndexOf(marker);
+  const body = at >= 0 ? text.slice(at + marker.length) : text;
+  const colon = body.indexOf(':');
+  const rawCode = (colon >= 0 ? body.slice(0, colon) : body).trim();
+  if (rawCode === 'CANCELLED') return { cancelled: true, result: null };
+  const code = ERROR_CODES.find((c) => c === rawCode);
+  return {
+    error: `screen.data-prep.format3d.error.${code ?? 'PC_FAILED'}` as Key,
+    errorFile: code && colon >= 0 ? body.slice(colon + 1) : '',
+  };
 }
 
 async function run(task: () => Promise<Partial<State> | void>) {
@@ -54,7 +62,7 @@ async function run(task: () => Promise<Partial<State> | void>) {
     if (patch) set(patch);
   } catch (err) {
     // A stopped or failed run saves nothing (the main process removes its new folder); the source stays.
-    set(String(err).includes('CANCELLED') ? { cancelled: true, result: null } : failure(err));
+    set(failure(err));
   } finally {
     set({ busy: false, progress: null });
   }

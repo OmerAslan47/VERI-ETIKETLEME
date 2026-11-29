@@ -187,7 +187,7 @@ async function readAsciiRecords(fh, offset, count, tokCount, chunkBytes, signal,
   if (row < count) throw new Error('PC_INVALID');
 }
 
-/** Reorders x, y, z first, normalizes the first intensity alias, and drops points with non-finite x, y or z.
+/** Reorders x, y, z first, normalizes intensity (preferring an exact 'intensity' field over aliases), and drops points with non-finite x, y or z.
  * @param {Field[]} raw @param {number} count @param {string[]} dropped @param {IgnoredFlag[]} ignored @returns {Cloud} */
 function finalizeCloud(raw, count, dropped, ignored) {
   const xi = raw.findIndex((f) => f.name.toLowerCase() === 'x');
@@ -196,12 +196,12 @@ function finalizeCloud(raw, count, dropped, ignored) {
   if (xi < 0 || yi < 0 || zi < 0) throw new Error('PC_UNSUPPORTED');
   /** @type {Field[]} */
   const fields = [{ ...raw[xi], name: 'x' }, { ...raw[yi], name: 'y' }, { ...raw[zi], name: 'z' }];
-  let hasInt = false;
+  const exactInt = raw.findIndex((f) => f.name.toLowerCase() === 'intensity');
+  const intIdx = exactInt >= 0 ? exactInt : raw.findIndex((f) => INTENSITY_ALIASES.has(f.name.toLowerCase()));
   for (let k = 0; k < raw.length; k++) {
     if (k === xi || k === yi || k === zi) continue;
-    const f = raw[k], rename = !hasInt && INTENSITY_ALIASES.has(f.name.toLowerCase());
-    if (rename) hasInt = true;
-    fields.push(rename ? { ...f, name: 'intensity' } : f);
+    const f = raw[k];
+    fields.push(k === intIdx ? { ...f, name: 'intensity' } : f);
   }
   const xd = fields[0].data, yd = fields[1].data, zd = fields[2].data;
   let kept = 0;

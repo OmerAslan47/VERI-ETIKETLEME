@@ -11,7 +11,7 @@ import { fill, moduleKey, type Key, type Translate } from '../../i18n/index.ts';
 import type { ScreenProps } from '../../screens.ts';
 
 const ERROR_PATTERN =
-  /\b(HOOK_URL_INVALID|HOOK_NOT_CONNECTED|HOOK_START_FAILED|HOOK_UNREACHABLE|HOOK_INVALID_RESPONSE|HOOK_ERROR|PRELABEL_NO_IMAGES|PRELABEL_FAILED)(?::([\s\S]*))?/;
+  /\b(CANCELLED|HOOK_URL_INVALID|HOOK_NOT_CONNECTED|HOOK_START_FAILED|HOOK_UNREACHABLE|HOOK_INVALID_RESPONSE|HOOK_ERROR|PRELABEL_NO_IMAGES|PRELABEL_FAILED)(?::([\s\S]*))?/;
 const DROP_HOOK_ERRORS = new Set(['HOOK_NOT_CONNECTED', 'HOOK_UNREACHABLE', 'HOOK_START_FAILED', 'HOOK_INVALID_RESPONSE']);
 
 const WARNING_KEYS: readonly { field: keyof PrelabelWarnings; key: Key }[] = [
@@ -74,6 +74,7 @@ bridge.onPrelabelProgress((progress) => set({ progress }));
 function failure(err: unknown): Partial<State> {
   const match = ERROR_PATTERN.exec(String(err));
   const code = match?.[1] ?? 'PRELABEL_FAILED';
+  if (code === 'CANCELLED') return { cancelled: true, result: null };
   const detail = match?.[2]?.trim() ?? '';
   return {
     error: `screen.data-prep.prelabel.error.${code}` as Key,
@@ -88,7 +89,7 @@ async function run(task: () => Promise<Partial<State> | void>) {
     const patch = await task();
     if (patch) set(patch);
   } catch (err) {
-    set(String(err).includes('CANCELLED') ? { cancelled: true, result: null } : failure(err));
+    set(failure(err));
   } finally {
     set({ busy: false, progress: null });
   }

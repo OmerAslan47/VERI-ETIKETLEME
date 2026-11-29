@@ -96,7 +96,8 @@ export function registerConvertHandlers() {
     const target = source.from === 'coco' ? 'yolo' : 'coco';
     let outDir = '';
     try {
-      outDir = await createUniqueDir(path.join(outputParent, `${path.parse(source.path).name}_${target}`));
+      const baseName = source.from === 'yolo' ? path.basename(source.path) : path.parse(source.path).name;
+      outDir = await createUniqueDir(path.join(outputParent, `${baseName}_${target}`));
       if (signal.aborted) throw new Error('CANCELLED');
       const onProgress = progressTo(event.sender);
       onProgress(0, 0);

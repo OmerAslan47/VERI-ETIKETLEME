@@ -242,8 +242,28 @@ export async function listImages(root, rel = '', found = [], signal) {
 const ESCAPES = { 0: '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b', ' ': ' ',
   '"': '"', '/': '/', '\\': '\\', N: '\x85', _: '\xa0', L: '\u2028', P: '\u2029' };
 
-/** Trims YAML whitespace only: spaces, tabs, line breaks (trim() and \s would also eat a U+00A0 in a name). @param {string} s */
-const ytrim = (s) => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+// The YAML reader below must stay linear in the file size: a data.yaml comes from a downloaded dataset, and a pattern
+// that backtracks would freeze the worker (the stop button cannot reach it). Hence loops and the patterns noted here.
+const WS = ' \t\r\n';
+
+/** Trims YAML whitespace only: spaces, tabs, line breaks (trim() and \s would also eat a U+00A0 in a name). A loop, as
+ * the pattern [ \t\r\n]+$ rescans a long inner run of spaces from each of its characters. @param {string} s */
+function ytrim(s) {
+  let a = 0, b = s.length;
+  while (a < b && WS.includes(s[a])) a++;
+  while (b > a && WS.includes(s[b - 1])) b--;
+  return s.slice(a, b);
+}
+
+// A line break with the spaces and tabs around it, which folds into one space inside a multi-line scalar. A match starts
+// only where a run of spaces starts (or right after an escaped space), so a long run without a line break is read once;
+// the plain form [ \t]*\r?\n[ \t]* retries the run from each space.
+const FOLD = /(?<!(?<!\\)[ \t])[ \t]*\r?\n[ \t]*|\r?\n[ \t]*/g;
+// Inside "double quotes": an escape, or a line break that folds (FOLD).
+const DOUBLE_PARTS = new RegExp(String.raw`\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(\r?\n)[ \t]*|(.))|${FOLD.source}`, 'gs');
+
+/** True when text holds only YAML whitespace and comments (# to the end of the line). @param {string} text */
+const onlyComments = (text) => /^[ \t\r\n]*$/.test(text.replace(/#[^\n]*/g, ''));
 
 /**
  * One YAML scalar: 'single' quoted ('' is a quote), "double" quoted (YAML escapes, which include the JSON ones writeYolo
@@ -252,13 +272,13 @@ const ytrim = (s) => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
  */
 function scalar(text) {
   const v = ytrim(text);
-  const single = v.match(/^'((?:[^']|'')*)'(?:[ \t\r\n]*#[^\n]*)*[ \t\r\n]*$/s); // only comments may follow
-  if (single) return single[1].replace(/[ \t]*\r?\n[ \t]*/g, ' ').replaceAll("''", "'");
-  const double = v.match(/^"((?:[^"\\]|\\.)*)"(?:[ \t\r\n]*#[^\n]*)*[ \t\r\n]*$/s);
-  if (double) {
+  const single = v.match(/^'((?:[^']|'')*)'/);
+  if (single && onlyComments(v.slice(single[0].length))) return single[1].replace(FOLD, ' ').replaceAll("''", "'");
+  const double = v.match(/^"((?:[^"\\]|\\.)*)"/s);
+  if (double && onlyComments(v.slice(double[0].length))) {
     let ok = true;
     const value = double[1].replace(
-      /\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(\r?\n)[ \t]*|(.))|[ \t]*\r?\n[ \t]*/gs,
+      DOUBLE_PARTS,
       (m, x, u, U, joined, c) => {
         if (m[0] !== '\\') return ' '; // a line break inside the quotes folds into a space
         if (joined) return ''; // an escaped line break joins the lines (PyYAML wraps long names this way)
@@ -272,8 +292,8 @@ function scalar(text) {
     return ok ? value : undefined;
   }
   const comment = v.search(/[ \t\r\n]#/);
-  if (comment >= 0 && !/^(?:[ \t\r\n]*#[^\n]*)*[ \t\r\n]*$/.test(v.slice(comment))) return undefined; // text after a comment
-  const plain = ytrim((comment < 0 ? v : v.slice(0, comment)).replace(/[ \t]*\r?\n[ \t]*/g, ' '));
+  if (comment >= 0 && !onlyComments(v.slice(comment))) return undefined; // text after a comment
+  const plain = ytrim((comment < 0 ? v : v.slice(0, comment)).replace(FOLD, ' '));
   // A plain name cannot start with a YAML indicator (tag, anchor, alias, nested list …) or hold ": " (a mapping).
   return plain && !/^([!&*|>%@`#'",[\]{}]|[-?:]([ \t]|$))/.test(plain) && !/:([ \t]|$)/.test(plain) ? plain : undefined;
 }
@@ -285,19 +305,33 @@ function scalar(text) {
 function flowItems(text) {
   const close = text[0] === '[' ? ']' : '}';
   const items = [];
-  let item = '', quote = '';
+  // The item so far, its last non-whitespace character, the character just before that one, and whether whitespace
+  // follows it: enough to see where a value starts without reading the growing item again for every quote.
+  let item = '', quote = '', last = '', before = '', spaced = false;
+  /** @param {string} s */
+  const add = (s) => {
+    item += s;
+    for (const c of s) {
+      if (WS.includes(c)) spaced = true;
+      else {
+        before = spaced ? ' ' : last;
+        last = c;
+        spaced = false;
+      }
+    }
+  };
   for (let i = 1; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
-      if (ch === '\\' && quote === '"') item += ch + (text[++i] ?? '');
-      else if (ch === "'" && quote === "'" && text[i + 1] === "'") item += ch + text[++i]; // '' is a quote inside '…'
+      if (ch === '\\' && quote === '"') add(ch + (text[++i] ?? ''));
+      else if (ch === "'" && quote === "'" && text[i + 1] === "'") add(ch + text[++i]); // '' is a quote inside '…'
       else {
-        item += ch;
+        add(ch);
         if (ch === quote) quote = '';
       }
-    } else if ((ch === "'" || ch === '"') && (/^[ \t\r\n]*$/.test(item) || (close === '}' && /(:[ \t\r\n]+|['"]:[ \t\r\n]*)$/.test(item)))) {
-      quote = ch; // a quote opens only at the start of a value, so "bird's" stays a plain name
-      item += ch;
+    } else if ((ch === "'" || ch === '"') && (!last || (close === '}' && last === ':' && (spaced || before === "'" || before === '"')))) {
+      quote = ch; // a quote opens only at the start of a value ("key: 'v'", "'k':'v'"), so "bird's" stays a plain name
+      add(ch);
     } else if (ch === '#' && /[ \t\r\n]/.test(text[i - 1])) {
       const end = text.indexOf('\n', i);
       i = end < 0 ? text.length : end - 1; // a comment runs to the end of its line
@@ -305,11 +339,12 @@ function flowItems(text) {
       return null; // nested or mismatched brackets are not class names
     } else if (ch === ',' || ch === close) {
       items.push(item);
-      item = '';
+      item = last = before = '';
+      spaced = false;
       if (ch !== close) continue;
       if (!/^[ \t]*(#[^\n]*)?(\r?\n|$)/.test(text.slice(i + 1))) return null; // only a comment may follow on that line
       return items.length > 1 && !ytrim(items[items.length - 1]) ? items.slice(0, -1) : items; // "[a, b,]"
-    } else item += ch;
+    } else add(ch);
   }
   return null;
 }
@@ -327,24 +362,23 @@ function yamlList(yaml, key) {
   const head = new RegExp(`^${key}[ \\t]*:`);
   const at = lines.findIndex((l) => head.test(l));
   if (at < 0) return undefined;
+  if (lines.some((l, i) => i > at && head.test(l))) return null; // a repeated key (PyYAML would keep the last one)
   const value = ytrim(lines[at].replace(head, ''));
   const KEY = /^[ \t\r\n]*(['"]?)(\d+)\1[ \t]*:[ \t\r\n]*([\s\S]*)$/; // 0: a, also '0': a
-  /** @type {(string | undefined)[]} */
-  const names = [];
+  /** @type {[number, string][]} each item's index (-1 in a list) and text, which may run over several lines */
+  const raw = [];
   if (value.startsWith('[') || value.startsWith('{')) {
     const items = flowItems([value, ...lines.slice(at + 1)].join('\n'));
     if (!items) return null;
     for (const item of items) {
       const pair = item.match(KEY);
-      if (value[0] === '[') names.push(scalar(item));
-      else if (pair) names[Number(pair[2])] = scalar(pair[3]);
+      if (value[0] === '[') raw.push([-1, item]);
+      else if (pair) raw.push([Number(pair[2]), pair[3]]);
       else return null;
     }
   } else if (value && !value.startsWith('#')) return null;
   else {
     let kind = '', indent = -1;
-    /** @type {[number, string][]} each item's index (-1 in a list) and text, which may run over several lines */
-    const raw = [];
     for (const line of lines.slice(at + 1)) {
       const item = ytrim(line);
       if (!item) continue; // blank lines do not end the block
@@ -355,7 +389,7 @@ function yamlList(yaml, key) {
       }
       if (item.startsWith('#')) continue; // comment lines do not end the block either
       if (!depth && !/^-[ \t]/.test(item)) break; // the next top-level key does ("- a" may start at column 0)
-      const listItem = item.match(/^-[ \t]+(.*)$/);
+      const listItem = item.match(/^-[ \t](.*)$/); // not [ \t]+(.*): with a U+2028 in the line it backtracks quadratically
       const pair = item.match(KEY);
       const itemKind = listItem ? 'list' : pair ? 'map' : '';
       if (!itemKind || (kind && kind !== itemKind) || (indent >= 0 && depth !== indent)) return null; // unreadable or mixed
@@ -364,12 +398,12 @@ function yamlList(yaml, key) {
       if (listItem) raw.push([-1, listItem[1]]);
       else if (pair) raw.push([Number(pair[2]), pair[3]]);
     }
-    for (const [index, text] of raw) {
-      if (index < 0) names.push(scalar(text));
-      else names[index] = scalar(text);
-    }
   }
-  return names;
+  if (raw[0]?.[0] === -1) return raw.map(([, text]) => scalar(text));
+  // A map puts each item at its index (a repeated index keeps the last item, as in PyYAML). The indexes must be exactly
+  // 0 … n-1: a missing or huge one makes the file unreadable instead of sizing an array by it.
+  const byIndex = [...new Map(raw)].sort((a, b) => a[0] - b[0]);
+  return byIndex.every(([index], i) => index === i) ? byIndex.map(([, text]) => scalar(text)) : null;
 }
 
 /**
@@ -379,7 +413,7 @@ function yamlList(yaml, key) {
  */
 export function parseNames(yaml) {
   const names = yamlList(yaml, 'names');
-  return names?.length && [...names].every((n) => typeof n === 'string' && n !== '') ? /** @type {string[]} */ (names) : null;
+  return names?.length && names.every((n) => typeof n === 'string' && n !== '') ? /** @type {string[]} */ (names) : null;
 }
 
 /** @param {string} dir */

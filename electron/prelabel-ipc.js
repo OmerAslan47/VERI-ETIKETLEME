@@ -208,11 +208,12 @@ export function registerPrelabelHandlers() {
       if (result.outDir) lastOutput = result.outDir;
       return result;
     } catch (err) {
-      if (signal.aborted) throw new Error('CANCELLED');
       const pub = toPublicError(err);
       if (DEAD_HOOK_ERRORS.some((code) => pub.message === code || pub.message.startsWith(`${code}:`))) {
         closeHook();
+        throw pub;
       }
+      if (signal.aborted) throw new Error('CANCELLED');
       throw pub;
     } finally {
       busy = false;

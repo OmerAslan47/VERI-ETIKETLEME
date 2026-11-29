@@ -176,8 +176,31 @@ test('parseNames reads the forms PyYAML and Ultralytics write, and refuses what 
     ['names: [a, b', null],
     ['names:\n  0: a\n  x y', null],
     ['names:\n- "\\q"', null],
+    ['names:\n  1: dog\n  0: cat', ['cat', 'dog']], // indexes in any order
+    ['names:\n  0: cat\n  1000000000: dog', null], // a huge index must not size an array (it crashed the worker)
+    ['names:\n  0: cat\n  4294967295: dog', null], // nor vanish past the array index limit
+    ['names: {0: a, 2: b}', null], // a missing index
+    ['names: {0: a, 0: b}', ['b']], // a repeated index keeps the last item, as in PyYAML
+    ['names:\n  0: cat\nnames:\n  0: car', null], // a repeated key: PyYAML keeps the last one, so refuse to pick
   ];
   for (const [yaml, names] of cases) assert.deepEqual(parseNames(yaml), names, yaml);
+});
+
+test('data.yaml is read in linear time, so a hostile file cannot freeze the worker', () => {
+  const run = 60000; // each case took seconds before (comment hashes: exponential; the others: quadratic)
+  /** @type {[string, string[] | null][]} */
+  const cases = [
+    [`names:\n  0: cat ${'# '.repeat(16)}\n     x\n`, null], // comment hashes, then a line that is not a comment
+    [`names:\n- a${' '.repeat(run)}b\n`, [`a${' '.repeat(run)}b`]],
+    [`names: {0: ${"a'".repeat(run)}}\n`, ["a'".repeat(run)]],
+    [`names:\n-${' '.repeat(run)}a b\n`, null],
+  ];
+  for (const [yaml, names] of cases) {
+    const t0 = performance.now();
+    assert.deepEqual(parseNames(yaml), names);
+    const took = performance.now() - t0;
+    assert.ok(took < 500, `${Math.round(took)} ms for ${JSON.stringify(yaml.slice(0, 30))}`);
+  }
 });
 
 test('readCoco accepts a BOM, refuses broken entries and repeated ids, and counts polygons it cannot read', async () => {
