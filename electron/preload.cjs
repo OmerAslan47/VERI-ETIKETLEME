@@ -106,4 +106,10 @@ contextBridge.exposeInMainWorld('bridge', {
     ipcRenderer.on('prelabel:progress', listener);
     return () => ipcRenderer.removeListener('prelabel:progress', listener);
   },
+
+  pickImageFolder: () => ipcRenderer.invoke('image2d:pick-folder'),
+  /** @param {number} folderId @param {number} index */
+  openImage: (folderId, index) => ipcRenderer.invoke('image2d:open', { folderId, index }),
+  /** @param {number} folderId @param {number} index @param {object} edit */
+  saveLabels: (folderId, index, edit) => ipcRenderer.invoke('image2d:save', { folderId, index, edit }),
 });

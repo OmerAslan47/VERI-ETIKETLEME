@@ -7,5 +7,6 @@ export type ScreenProps = { t: Translate; lang: Lang };
 // tsconfig.node.json read the manifests and cannot compile .tsx files.
 // A module without an entry shows the shared Placeholder screen; a new screen is one more line.
 export const SCREENS: Partial<Record<string, LazyExoticComponent<ComponentType<ScreenProps>>>> = {
+  'image-2d': lazy(() => import('./modules/image-2d/Screen.tsx')),
   'data-prep': lazy(() => import('./modules/data-prep/Screen.tsx')),
 };

@@ -168,7 +168,43 @@ export interface PrelabelResult {
   hookErrorDetail: string;
 }
 
+/** 2D image editor: a folder of images with LabelMe/AnyLabeling label files next to them. */
+export interface ImageFolder {
+  id: number;
+  name: string;
+  /** name: path relative to the folder ('/'); shared: another image writes the same label file (a.jpg, a.png). */
+  images: { name: string; labeled: boolean; shared: boolean }[];
+  truncated: boolean;
+}
+
+export type Point = [number, number];
+
+/** src: index of the shape in the label file (null: drawn here). A rectangle is [min corner, max corner]. */
+export interface LabelShape {
+  src: number | null;
+  kind: 'rectangle' | 'polygon';
+  label: string;
+  points: Point[];
+}
+
+/** stamp: label file modification time (null: no file), passed back on save; kept: shapes the editor leaves as they are. */
+export interface ImageLabels {
+  stamp: number | null;
+  width: number | null;
+  height: number | null;
+  shapes: LabelShape[];
+  kept: number;
+}
+
+export interface OpenedImage {
+  bytes: Uint8Array<ArrayBuffer>;
+  labels: ImageLabels | { error: string };
+}
+
 export interface Bridge {
+  pickImageFolder(): Promise<ImageFolder | null>;
+  openImage(folderId: number, index: number): Promise<OpenedImage>;
+  saveLabels(folderId: number, index: number, edit: { stamp: number | null; width: number; height: number; shapes: LabelShape[] }): Promise<{ stamp: number | null }>;
   pickHookScript(filterName?: string): Promise<string | null>;
   pickHookPython(filterName?: string): Promise<string | null>;
   connectHook(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<HookInfo>;

@@ -7,6 +7,7 @@ import { registerAudioHandlers } from './audio-ipc.js';
 import { registerClassMapHandlers } from './class-map-ipc.js';
 import { registerConvertHandlers } from './convert-ipc.js';
 import { registerFrameHandlers } from './frames-ipc.js';
+import { registerImage2dHandlers } from './image2d-ipc.js';
 import { registerPointCloudHandlers } from './pointcloud-ipc.js';
 import { registerPrelabelHandlers } from './prelabel-ipc.js';
 
@@ -40,6 +41,7 @@ app.whenReady().then(() => {
   registerPointCloudHandlers();
   registerClassMapHandlers();
   registerPrelabelHandlers();
+  registerImage2dHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());
