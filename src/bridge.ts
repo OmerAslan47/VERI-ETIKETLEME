@@ -1,4 +1,8 @@
 // Typed view of window.bridge from electron/preload.cjs. The page never passes file paths to it.
+// The audio region types live with the timeline helpers, so Node tests can use them without this DOM-only file.
+import type { AudioLane, AudioPeaks, AudioRegion } from './modules/audio/timeline.ts';
+export type { AudioLane, AudioPeaks, AudioRegion };
+
 export interface VideoInfo {
   name: string;
   durationSec: number;
@@ -201,7 +205,63 @@ export interface OpenedImage {
   labels: ImageLabels | { error: string };
 }
 
+/** Audio editor (module audio): a folder of audio files with a label file next to each (<file name>.json). */
+export interface AudioFolder {
+  id: number;
+  name: string;
+  /** name: path relative to the folder ('/'). */
+  files: { name: string; labeled: boolean }[];
+  truncated: boolean;
+  /** Labels used in the folder's label files, for the pick lists. */
+  vocab: Record<'speech' | 'event' | 'scene' | 'emotion' | 'tags', string[]>;
+}
+
+export interface AudioLabels {
+  stamp: number | null;
+  scene: string;
+  regions: AudioRegion[];
+  /** Stored regions the editor leaves as they are. */
+  kept: number;
+  duration: number | null;
+}
+
+export interface OpenedAudio {
+  media: { durationSec: number; sampleRate: number; channels: number; codec: string };
+  labels: AudioLabels | { error: string };
+  /** veri-media: address the <audio> element plays (byte ranges). */
+  url: string;
+}
+
+export interface AudioHookInfo {
+  modelId: string;
+  modelVersion: string;
+  runtime?: string;
+  tasks: string[];
+}
+
+export interface AudioExportResult {
+  dir: string;
+  written: string[];
+  files: number;
+  regions: number;
+  pending: number;
+  skipped: number;
+}
+
 export interface Bridge {
+  pickAudioFolder(): Promise<AudioFolder | null>;
+  openAudio(folderId: number, index: number): Promise<OpenedAudio>;
+  audioPeaks(folderId: number, index: number): Promise<AudioPeaks>;
+  audioSpectrogram(folderId: number, index: number, view: { start: number; end: number; width: number; height: number; maxHz: number }): Promise<Uint8Array<ArrayBuffer>>;
+  saveAudioLabels(folderId: number, index: number, edit: { stamp: number | null; scene: string; regions: AudioRegion[] }): Promise<{ stamp: number | null }>;
+  segmentAudio(folderId: number, index: number, options: { noiseDb: number; minSilenceSec: number }): Promise<{ start: number; end: number }[]>;
+  pickAudioHookScript(filterName: string): Promise<string | null>;
+  pickAudioHookPython(filterName: string): Promise<string | null>;
+  connectAudioHook(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<AudioHookInfo>;
+  disconnectAudioHook(): Promise<void>;
+  predictAudio(folderId: number, index: number): Promise<{ regions: Omit<AudioRegion, 'id'>[]; scene: string; dropped: number }>;
+  exportAudioLabels(): Promise<AudioExportResult | null>;
+  openAudioExport(): Promise<string>;
   pickImageFolder(): Promise<ImageFolder | null>;
   openImage(folderId: number, index: number): Promise<OpenedImage>;
   saveLabels(folderId: number, index: number, edit: { stamp: number | null; width: number; height: number; shapes: LabelShape[] }): Promise<{ stamp: number | null }>;

@@ -4,6 +4,7 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { registerAudioHandlers } from './audio-ipc.js';
+import { registerAudioLabelHandlers, registerMediaScheme } from './audio-labels-ipc.js';
 import { registerClassMapHandlers } from './class-map-ipc.js';
 import { registerConvertHandlers } from './convert-ipc.js';
 import { registerFrameHandlers } from './frames-ipc.js';
@@ -12,6 +13,7 @@ import { registerPointCloudHandlers } from './pointcloud-ipc.js';
 import { registerPrelabelHandlers } from './prelabel-ipc.js';
 
 const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
+registerMediaScheme(); // before ready: the audio editor streams sound through veri-media:
 
 function createWindow() {
   // Electron defaults stay on: contextIsolation, sandbox, no nodeIntegration. The preload exposes only window.bridge.
@@ -42,6 +44,7 @@ app.whenReady().then(() => {
   registerClassMapHandlers();
   registerPrelabelHandlers();
   registerImage2dHandlers();
+  registerAudioLabelHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

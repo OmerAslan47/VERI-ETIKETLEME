@@ -1,6 +1,7 @@
 import type { ModuleManifest } from '../types.ts';
 
-// TODO: İleride eklenecek: ses etiketleme ekranı ve slot araçları.
+// Screen: Screen.tsx (timeline editor; files and IPC in electron/audio-labels*.js). Models connect through the
+// pre-labeling hook; no model ships with the app.
 export default {
   id: 'audio',
   category: 'labeling',

@@ -112,4 +112,28 @@ contextBridge.exposeInMainWorld('bridge', {
   openImage: (folderId, index) => ipcRenderer.invoke('image2d:open', { folderId, index }),
   /** @param {number} folderId @param {number} index @param {object} edit */
   saveLabels: (folderId, index, edit) => ipcRenderer.invoke('image2d:save', { folderId, index, edit }),
+
+  // Audio editor (module audio): the page sends a folder id and a file index, never a path.
+  pickAudioFolder: () => ipcRenderer.invoke('audiolab:pick-folder'),
+  /** @param {number} folderId @param {number} index */
+  openAudio: (folderId, index) => ipcRenderer.invoke('audiolab:open', { folderId, index }),
+  /** @param {number} folderId @param {number} index */
+  audioPeaks: (folderId, index) => ipcRenderer.invoke('audiolab:peaks', { folderId, index }),
+  /** @param {number} folderId @param {number} index @param {{ start: number, end: number, width: number, height: number, maxHz: number }} view */
+  audioSpectrogram: (folderId, index, view) => ipcRenderer.invoke('audiolab:spectrogram', { folderId, index, ...view }),
+  /** @param {number} folderId @param {number} index @param {unknown} edit */
+  saveAudioLabels: (folderId, index, edit) => ipcRenderer.invoke('audiolab:save', { folderId, index, edit }),
+  /** @param {number} folderId @param {number} index @param {{ noiseDb: number, minSilenceSec: number }} options */
+  segmentAudio: (folderId, index, options) => ipcRenderer.invoke('audiolab:segment', { folderId, index, ...options }),
+  /** @param {string} filterName */
+  pickAudioHookScript: (filterName) => ipcRenderer.invoke('audiolab:pick-script', filterName),
+  /** @param {string} filterName */
+  pickAudioHookPython: (filterName) => ipcRenderer.invoke('audiolab:pick-python', filterName),
+  /** @param {{ transport: 'http' | 'stdio', url?: string }} options */
+  connectAudioHook: (options) => ipcRenderer.invoke('audiolab:connect', options),
+  disconnectAudioHook: () => ipcRenderer.invoke('audiolab:disconnect'),
+  /** @param {number} folderId @param {number} index */
+  predictAudio: (folderId, index) => ipcRenderer.invoke('audiolab:predict', { folderId, index }),
+  exportAudioLabels: () => ipcRenderer.invoke('audiolab:export'),
+  openAudioExport: () => ipcRenderer.invoke('audiolab:open-output'),
 });

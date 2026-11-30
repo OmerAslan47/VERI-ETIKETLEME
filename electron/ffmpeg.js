@@ -8,13 +8,13 @@ const bin = (name) =>
   process.env.FFMPEG_DIR ? path.join(process.env.FFMPEG_DIR, process.platform === 'win32' ? `${name}.exe` : name) : name;
 
 /**
- * Starts a binary. A missing binary rejects with Error('FFMPEG_NOT_FOUND').
+ * Starts a binary. A missing binary rejects with Error('FFMPEG_NOT_FOUND'). `binary`: stdout gives Buffers, not text.
  * @param {string} name
  * @param {string[]} args
  */
-export function start(name, args) {
+export function start(name, args, { binary = false } = {}) {
   const child = spawn(bin(name), args, { windowsHide: true });
-  child.stdout.setEncoding('utf8');
+  if (!binary) child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   // A late 'q' after ffmpeg closed its stdin must not crash the main process (EPIPE).
   child.stdin.on('error', () => {});

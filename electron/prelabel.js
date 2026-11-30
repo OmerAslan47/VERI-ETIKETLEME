@@ -145,10 +145,11 @@ export function validateInfo(value) {
 /**
  * Creates a loopback HTTP hook client using global fetch.
  * @param {string} origin
- * @param {{ timeoutMs?: number }} [options]
+ * @param {{ timeoutMs?: number, validate?: (value: unknown) => any }} [options] `validate`: checks the info reply
+ *   (default validateInfo, the image contract; the audio editor passes its own)
  * @returns {PrelabelHook}
  */
-export function httpHook(origin, { timeoutMs = HOOK_TIMEOUT_MS } = {}) {
+export function httpHook(origin, { timeoutMs = HOOK_TIMEOUT_MS, validate = validateInfo } = {}) {
   const base = checkHookUrl(origin);
   let inFlight = false;
 
@@ -191,7 +192,7 @@ export function httpHook(origin, { timeoutMs = HOOK_TIMEOUT_MS } = {}) {
   return {
     async info() {
       const data = await requestJson('/info', { method: 'GET' });
-      return validateInfo(data);
+      return validate(data);
     },
     async predict(request) {
       return requestJson('/predict', {
@@ -207,10 +208,11 @@ export function httpHook(origin, { timeoutMs = HOOK_TIMEOUT_MS } = {}) {
 /**
  * Creates a line-delimited JSON stdio hook client over a spawned child process.
  * Strictly one request in flight at a time; stderr tail (last 2000 chars) is preserved for diagnostics.
- * @param {{ command: string, args: string[], cwd: string, timeoutMs?: number }} options
+ * @param {{ command: string, args: string[], cwd: string, timeoutMs?: number, validate?: (value: unknown) => any }} options
+ *   `validate`: checks the info reply (default validateInfo)
  * @returns {PrelabelHook}
  */
-export function stdioHook({ command, args, cwd, timeoutMs = HOOK_TIMEOUT_MS }) {
+export function stdioHook({ command, args, cwd, timeoutMs = HOOK_TIMEOUT_MS, validate = validateInfo }) {
   /** @type {import('node:child_process').ChildProcessWithoutNullStreams} */
   let child;
   try {
@@ -411,7 +413,7 @@ export function stdioHook({ command, args, cwd, timeoutMs = HOOK_TIMEOUT_MS }) {
     async info() {
       const data = await ask({ op: 'info' });
       try {
-        return validateInfo(data);
+        return validate(data);
       } catch (err) {
         close(); // like any invalid reply: the process is stopped and the hook is not used again
         throw err;

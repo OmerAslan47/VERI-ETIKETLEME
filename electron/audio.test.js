@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { detectSilences, exportSegments, fixedSegments, probeAudio, soundSegments } from './audio.js';
+import { audioPeaks, detectSilences, exportSegments, fixedSegments, probeAudio, soundSegments, spectrogramPng } from './audio.js';
 import { createUniqueDir } from './frames.js';
 
 const installed = (() => {
@@ -130,4 +130,34 @@ test('aborting stops between segments; errors are reported as codes', { skip }, 
   assert.deepEqual(result, { written: 2, cancelled: true });
   assert.equal(readdirSync(outDir).filter((f) => f.endsWith('.wav')).length, 2);
   await assert.rejects(probeAudio(path.join(root, 'missing.wav')), { message: 'AUDIO_UNREADABLE' });
+});
+
+test('audioPeaks: silence is flat, the tone reaches its amplitude, one bucket per 10 ms', { skip }, async () => {
+  const { min, max, rate } = await audioPeaks(tone, { rate: 100, sampleRate: 44100, durationSec: 6 });
+  assert.equal(rate, 100);
+  assert.equal(min.length, 600);
+  const amp = Math.round(0.5 * 32767);
+  for (const b of [10, 50, 250, 590]) assert.ok(max[b] > amp - 200 && min[b] < -(amp - 200), `bucket ${b} is tone`);
+  for (const b of [105, 150, 195, 405, 495]) assert.ok(max[b] === 0 && min[b] === 0, `bucket ${b} is silent`);
+});
+
+test('spectrogramPng: a PNG of the asked window; aborting stops ffmpeg', { skip }, async () => {
+  const png = await spectrogramPng(tone, { start: 0.5, end: 2.5, width: 200, height: 64, maxHz: 8000 });
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
+  assert.equal(png.readUInt32BE(16), 200); // IHDR width
+  assert.equal(png.readUInt32BE(20), 64); // IHDR height
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(audioPeaks(tone, { rate: 100, sampleRate: 44100, durationSec: 6, signal: ac.signal }), { name: 'AbortError' });
+});
+
+test('spectrogramPng puts a tone at its frequency (0 Hz at the bottom, maxHz at the top)', { skip }, async () => {
+  for (const height of [110, 220]) {
+    const png = await spectrogramPng(tone, { start: 0, end: 1, width: 40, height, maxHz: 8000 });
+    const gray = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { input: png });
+    let bright = 0;
+    for (let row = 0; row < height; row++) if (gray[row * 40 + 20] > gray[bright * 40 + 20]) bright = row;
+    const want = (height - 1) * (1 - 440 / 8000);
+    assert.ok(Math.abs(bright - want) <= 1.5, `440 Hz at row ${bright} of ${height}, want ${want}`);
+  }
 });

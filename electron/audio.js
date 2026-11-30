@@ -156,3 +156,86 @@ export async function exportSegments({ input, outDir, segments, sampleRate, mono
   if (lines.length) await writeFile(path.join(outDir, 'manifest.jsonl'), `${lines.join('\n')}\n`);
   return { written: lines.length, cancelled: stopped };
 }
+
+/**
+ * Waveform peaks of the first audio stream mixed to mono: per bucket of 1/rate seconds the lowest and highest 16-bit
+ * sample, decoded at the stream's own sample rate (a lower rate would hide high-pitched sounds). The audio editor draws
+ * any zoom from these. Aborting kills ffmpeg and rejects with AbortError.
+ * @param {string} file
+ * @param {{ rate: number, sampleRate: number, durationSec: number, offsetSec?: number, signal?: AbortSignal }} options
+ */
+export async function audioPeaks(file, { rate, sampleRate, durationSec, offsetSec = 0, signal }) {
+  const { child, done } = start('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', ...(offsetSec > 0 ? ['-ss', String(offsetSec)] : []), '-i', file, '-map', '0:a:0',
+    '-ac', '1', '-f', 's16le', '-acodec', 'pcm_s16le', '-',
+  ], { binary: true });
+  const kill = () => child.kill();
+  signal?.addEventListener('abort', kill);
+  if (signal?.aborted) kill();
+  let size = Math.ceil(durationSec * rate) + 16;
+  let min = new Int16Array(size), max = new Int16Array(size);
+  const per = sampleRate / rate; // samples per bucket
+  let bucket = 0, next = per, sample = 0, lo = 32767, hi = -32768;
+  /** @type {Buffer | null} */
+  let carry = null;
+  child.stdout.on('data', (/** @type {Buffer} */ chunk) => {
+    const buf = carry ? Buffer.concat([carry, chunk]) : chunk;
+    const even = buf.length - (buf.length % 2);
+    carry = even < buf.length ? buf.subarray(even) : null;
+    for (let i = 0; i < even; i += 2) {
+      const v = buf.readInt16LE(i);
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+      if (++sample >= next) {
+        if (bucket >= size) {
+          size *= 2;
+          const [a, b] = [new Int16Array(size), new Int16Array(size)];
+          a.set(min), b.set(max);
+          [min, max] = [a, b];
+        }
+        min[bucket] = lo, max[bucket] = hi, bucket++;
+        next += per, lo = 32767, hi = -32768;
+      }
+    }
+  });
+  try {
+    const { code } = await done;
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    if (code !== 0) throw new Error('AUDIO_UNREADABLE');
+  } finally {
+    signal?.removeEventListener('abort', kill);
+  }
+  if (lo <= hi && bucket < size) (min[bucket] = lo), (max[bucket] = hi), bucket++; // the last, partial bucket
+  return { rate, min: min.slice(0, bucket), max: max.slice(0, bucket) };
+}
+
+/**
+ * A spectrogram PNG of [start, end) seconds of the first audio stream, width x height pixels, 0 Hz at the bottom up to
+ * maxHz (0: half the sample rate), drawn by ffmpeg's showspectrumpic (Hann window, log magnitude, viridis colours).
+ * A band below the file's own top is made by resampling to 2 × maxHz first: showspectrumpic's `stop` option drew tones
+ * up to 9 % of the height too high at some heights (110 and 220 px; measured with ffmpeg 9.0.2).
+ * Aborting kills ffmpeg and rejects with AbortError.
+ * @param {string} file
+ * @param {{ start: number, end: number, width: number, height: number, maxHz?: number, offsetSec?: number, signal?: AbortSignal }} options
+ */
+export async function spectrogramPng(file, { start: from, end, width, height, maxHz = 0, offsetSec = 0, signal }) {
+  const { child, done } = start('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-ss', String(offsetSec + from), '-t', String(end - from), '-i', file,
+    '-filter_complex', `[0:a:0]${maxHz > 0 ? `aresample=${2 * maxHz},` : ''}showspectrumpic=s=${width}x${height}:legend=0:color=viridis`,
+    '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
+  ], { binary: true });
+  const kill = () => child.kill();
+  signal?.addEventListener('abort', kill);
+  if (signal?.aborted) kill();
+  /** @type {Buffer[]} */
+  const parts = [];
+  child.stdout.on('data', (/** @type {Buffer} */ d) => parts.push(d));
+  try {
+    const { code } = await done;
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    if (code !== 0 || parts.length === 0) throw new Error('AUDIO_UNREADABLE');
+  } finally {
+    signal?.removeEventListener('abort', kill);
+  }
+  return Buffer.concat(parts);
+}

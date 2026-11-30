@@ -960,3 +960,156 @@ button.primary {
     max-height: none;
   }
 }
+
+/* Audio editor: a toolbar, the timeline (waveform, spectrogram, one row per label) and docks below it. The timeline
+   scrolls inside a wide track; its canvas stays in view (sticky) and is redrawn for the visible window. Time runs left
+   to right in every language, so the scroller is dir="ltr". */
+.audio-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.audio-bar button,
+.audio-bar select {
+  min-height: 36px;
+  padding: 4px 10px;
+}
+
+.audio-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.audio-clock {
+  min-width: 13ch;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.audio-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--sidebar);
+}
+
+.audio-track {
+  position: relative;
+}
+
+.audio-track canvas {
+  position: sticky;
+  inset-inline-start: 0;
+  display: block;
+  touch-action: none;
+}
+
+.audio-panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 8px;
+}
+
+.audio-panels .dock {
+  flex: none;
+  height: 380px;
+}
+
+.audio-pane {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 10px 10px;
+  overflow-y: auto;
+}
+
+.audio-pane.audio-tight {
+  flex: none;
+  padding-block: 6px 0;
+}
+
+.audio-pane .hint {
+  margin: 6px 0 0;
+}
+
+.audio-pane h3 {
+  margin: 14px 0 0;
+  font-size: 13px;
+}
+
+.audio-pane .field {
+  margin-top: 8px;
+  gap: 4px 8px;
+  font-size: 13px;
+}
+
+.audio-pane .actions {
+  margin-top: 10px;
+  gap: 8px;
+}
+
+.audio-pane button,
+.audio-pane select,
+.audio-pane input,
+.audio-pane textarea {
+  min-height: 34px;
+  padding: 4px 8px;
+}
+
+.audio-pane > button {
+  margin-top: 8px;
+}
+
+.audio-pane textarea {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.audio-pane .dock-list {
+  padding: 3px 0;
+}
+
+.audio-pane .editor-add {
+  padding-inline: 0;
+}
+
+.audio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+
+.audio-row .field input {
+  width: 7em;
+}
+
+.audio-grow {
+  flex: 1;
+}
+
+.audio-grow input,
+.audio-pane .field input[list] {
+  flex: 1;
+  width: auto;
+  min-width: 8em;
+}
+
+.field.audio-text {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.audio-files {
+  flex: 1;
+}
