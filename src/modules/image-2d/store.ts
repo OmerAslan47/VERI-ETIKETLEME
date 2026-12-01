@@ -2,10 +2,14 @@
 // the image, the undo history and a pending save (which still runs).
 import { bridge, type ImageFolder } from '../../bridge.ts';
 import type { Key } from '../../i18n/index.ts';
-import { moveShape, pasteInside, type Kind, type Point, type Shape } from './geometry.ts';
+import { insideImage, moveShape, obbFrom, obbPoints, pasteInside, rotateShape, type Kind, type Point, type Shape } from './geometry.ts';
 
-export type Tool = 'select' | 'rectangle' | 'polygon';
+export type Tool = 'select' | 'rectangle' | 'polygon' | 'rotation';
 export type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
+/** Image-level classes of the open image (LabelMe top-level `flags`): class name → on. */
+export type Flags = Record<string, boolean>;
+/** One undo step: the shapes and the image classes before an edit. */
+type Snap = { shapes: Shape[]; flags: Flags };
 /** The label dialog: for a just drawn shape (dropped on cancel) or to relabel shape `id`; `at` is where it opens
  * (client px). */
 export type Ask = { at: Point } & ({ kind: Kind; points: Point[] } | { id: number });
@@ -31,9 +35,14 @@ export type State = {
   save: SaveState;
   error: Key | null;
   loading: boolean;
-  undo: Shape[][];
-  redo: Shape[][];
+  undo: Snap[];
+  redo: Snap[];
   ask: Ask | null;
+  /** Image class names known this session: added here or read from opened files. */
+  classes: string[];
+  flags: Flags;
+  /** Turning a class on turns the others off (one class per image). */
+  singleClass: boolean;
   /** Shapes hidden on screen (this image only; still saved). */
   hidden: number[];
   /** Label names drawn on the shapes. */
@@ -53,9 +62,10 @@ const errorKey = (err: unknown, fallback: string) =>
 let state: State = {
   folder: null, index: 0, bitmap: null, width: 0, height: 0, stamp: null, fileSize: null, shapes: [], kept: 0,
   readOnly: null, selected: null, tool: 'select', labels: [], active: null, save: 'saved', error: null, loading: false,
-  undo: [], redo: [], ask: null, hidden: [],
+  undo: [], redo: [], ask: null, hidden: [], classes: [], flags: {},
   showTexts: localStorage.getItem('image2d.showTexts') !== '0',
   autoLabel: localStorage.getItem('image2d.autoLabel') === '1',
+  singleClass: localStorage.getItem('image2d.singleClass') !== '0',
 };
 const listeners = new Set<() => void>();
 const set = (patch: Partial<State>) => {
@@ -80,6 +90,13 @@ let nudged = { id: -1, version: -1, time: 0 }; // arrow key moves in a row make 
 
 const SAVE_DELAY_MS = 500;
 const UNDO_LIMIT = 100;
+// The save request's limits (labelme.js checkEdit): names from files past them are not offered as classes.
+const MAX_CLASSES = 1000;
+const MAX_NAME = 256;
+
+/** Own entries only: a class named "constructor" must not read Object.prototype. */
+export const isOn = (flags: Flags, name: string) => Object.hasOwn(flags, name) && flags[name] === true;
+const usableName = (name: string) => !!name.trim() && name.length <= MAX_NAME;
 
 function scheduleSave() {
   clearTimeout(saveTimer);
@@ -87,13 +104,15 @@ function scheduleSave() {
 }
 
 async function writeOnce(): Promise<boolean> {
-  const { folder, index, stamp, width, height, shapes } = state;
+  const { folder, index, stamp, width, height, shapes, classes, flags } = state;
   if (version === savedVersion || !folder) return true;
   const v = version;
   set({ save: 'saving' });
   try {
     const result = await bridge.saveLabels(folder.id, index, {
       stamp, width, height, shapes: shapes.map(({ src, kind, label, points }) => ({ src, kind, label, points })),
+      // Every known class, on or off, as LabelMe writes its flags; none while no class exists (the file's flags stay).
+      flags: Object.fromEntries(classes.map((name) => [name, isOn(flags, name)])),
     });
     savedVersion = v;
     const images = folder.images.map((image, i) => (i === index ? { ...image, labeled: result.stamp !== null } : image));
@@ -154,8 +173,14 @@ export async function openAt(index: number, discard = false) {
     bitmap = await createImageBitmap(new Blob([opened.bytes]), { imageOrientation: 'from-image' });
     if (token !== nav) return bitmap.close();
     const labels = 'error' in opened.labels ? null : opened.labels;
-    const shapes = (labels?.shapes ?? []).map((s) => ({ ...s, id: ++shapeId }));
+    const shapes = (labels?.shapes ?? []).map((s) => ({
+      ...s,
+      id: ++shapeId,
+      points: s.kind === 'rotation' ? obbPoints(obbFrom(s.points)) : s.points,
+    }));
     const names = [...new Set([...state.labels, ...shapes.map((s) => s.label)])];
+    const flags = labels?.flags ?? {};
+    const classes = [...new Set([...state.classes, ...Object.keys(flags).filter(usableName)])].slice(0, MAX_CLASSES);
     const readOnly =
       'error' in opened.labels ? errorKey(opened.labels.error, 'LABEL_UNREADABLE')
       : folder.images[index].shared ? errorKey('LABEL_SHARED', '')
@@ -168,7 +193,7 @@ export async function openAt(index: number, discard = false) {
       index, bitmap, width: bitmap.width, height: bitmap.height, stamp: labels?.stamp ?? null,
       fileSize: sized ? { width: labels.width!, height: labels.height! } : null,
       shapes, kept: labels?.kept ?? 0, readOnly, selected: null, undo: [], redo: [], save: 'saved', error: null, ask: null, hidden: [],
-      labels: names, active: state.active ?? names[0] ?? null, loading: false,
+      labels: names, active: state.active ?? names[0] ?? null, loading: false, classes, flags,
     });
   } catch (err) {
     bitmap?.close();
@@ -180,7 +205,7 @@ export async function openAt(index: number, discard = false) {
     state.bitmap?.close();
     set({
       index, bitmap: null, width: 0, height: 0, stamp: null, fileSize: null, shapes: [], kept: 0, readOnly: error, error,
-      selected: null, undo: [], redo: [], save: 'saved', loading: false, ask: null, hidden: [],
+      selected: null, undo: [], redo: [], save: 'saved', loading: false, ask: null, hidden: [], flags: {},
     });
   }
 }
@@ -204,18 +229,19 @@ addEventListener('beforeunload', (e) => {
   void saveNow().then((ok) => ok && close());
 });
 
-function edit(shapes: Shape[], patch: Partial<State> = {}) {
-  set({ shapes, save: 'dirty', ...patch });
+function edit(next: Snap, patch: Partial<State> = {}) {
+  set({ shapes: next.shapes, flags: next.flags, save: 'dirty', ...patch });
   version++;
   scheduleSave();
 }
 
 const editable = () => !state.readOnly && !!state.bitmap && !state.loading;
+const snap = (): Snap => ({ shapes: state.shapes, flags: state.flags });
 
-/** Replaces the shapes as one undoable step. */
-export function commit(shapes: Shape[], selected = state.selected) {
+/** Replaces the shapes (and the image classes) as one undoable step. */
+export function commit(shapes: Shape[], selected = state.selected, flags = state.flags) {
   if (!editable()) return;
-  edit(shapes, { selected, undo: [...state.undo, state.shapes].slice(-UNDO_LIMIT), redo: [] });
+  edit({ shapes, flags }, { selected, undo: [...state.undo, snap()].slice(-UNDO_LIMIT), redo: [] });
 }
 
 const add = (kind: Kind, label: string, points: Point[]) => {
@@ -253,13 +279,13 @@ export const cancelAsk = () => set({ ask: null });
 export function undo() {
   const prev = state.undo.at(-1);
   if (!prev || !editable()) return;
-  edit(prev, { undo: state.undo.slice(0, -1), redo: [...state.redo, state.shapes], selected: null });
+  edit(prev, { undo: state.undo.slice(0, -1), redo: [...state.redo, snap()], selected: null });
 }
 
 export function redo() {
   const next = state.redo.at(-1);
   if (!next || !editable()) return;
-  edit(next, { redo: state.redo.slice(0, -1), undo: [...state.undo, state.shapes], selected: null });
+  edit(next, { redo: state.redo.slice(0, -1), undo: [...state.undo, snap()], selected: null });
 }
 
 export const select = (selected: number | null) => set({ selected });
@@ -302,18 +328,31 @@ export function paste() {
   if (points) add(clipboard.kind, clipboard.label, points);
 }
 
-/** Arrow keys: moves the selected shape; presses less than a second apart make one undo step. */
-export function nudge(dx: number, dy: number) {
-  const shape = selectedShape();
-  if (!shape || !editable()) return;
-  const next = moveShape(shape, dx, dy, state.width, state.height);
+/** Arrow and rotation keys: replaces the selected shape; presses less than a second apart make one undo step. */
+function adjust(shape: Shape, next: Shape) {
   if (next.points.every((p, i) => p[0] === shape.points[i][0] && p[1] === shape.points[i][1])) return;
   const shapes = state.shapes.map((s) => (s === shape ? next : s));
   const now = Date.now();
-  if (nudged.id === shape.id && nudged.version === version && now - nudged.time < 1000) edit(shapes);
+  if (nudged.id === shape.id && nudged.version === version && now - nudged.time < 1000) edit({ shapes, flags: state.flags });
   else commit(shapes);
   nudged = { id: shape.id, version, time: now };
 }
+
+/** Arrow keys: moves the selected shape, stopped at the image border. */
+export function nudge(dx: number, dy: number) {
+  const shape = selectedShape();
+  if (shape && editable()) adjust(shape, moveShape(shape, dx, dy, state.width, state.height));
+}
+
+/** Z X C V: turns the selected oriented box by `delta` radians (clockwise on screen); a turn that would take a
+ * corner out of the image is not made unless the box already stuck out before the turn. */
+export function rotateSelected(delta: number) {
+  const shape = selectedShape();
+  if (shape?.kind !== 'rotation' || !editable()) return;
+  const next = rotateShape(shape, delta);
+  if (insideImage(next, state.width, state.height) || !insideImage(shape, state.width, state.height)) adjust(shape, next);
+}
+
 export const setTool = (tool: Tool) => set({ tool });
 
 export function deleteSelected() {
@@ -332,4 +371,31 @@ export function addLabel(name: string) {
   if (!label) return;
   if (!state.labels.includes(label)) set({ labels: [...state.labels, label] });
   chooseLabel(label);
+}
+
+/** Turns image class `name` on or off for this image (one undo step); with one class per image, turning a class
+ * on turns the others off, while turning one off leaves the others as they are. */
+export function toggleClass(name: string) {
+  if (!editable() || !state.classes.includes(name)) return;
+  const on = !isOn(state.flags, name);
+  const flags = Object.fromEntries(
+    state.classes.map((c) => [c, c === name ? on : !(on && state.singleClass) && isOn(state.flags, c)]),
+  );
+  commit(state.shapes, state.selected, flags);
+}
+
+/** Adds an image class for this session and turns it on for the open image. */
+export function addClass(name: string) {
+  const c = name.trim();
+  if (!usableName(c)) return;
+  if (!state.classes.includes(c)) {
+    if (state.classes.length >= MAX_CLASSES) return;
+    set({ classes: [...state.classes, c] });
+  }
+  if (!isOn(state.flags, c)) toggleClass(c);
+}
+
+export function setSingleClass(singleClass: boolean) {
+  localStorage.setItem('image2d.singleClass', singleClass ? '1' : '0');
+  set({ singleClass });
 }

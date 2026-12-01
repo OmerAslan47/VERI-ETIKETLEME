@@ -183,10 +183,11 @@ export interface ImageFolder {
 
 export type Point = [number, number];
 
-/** src: index of the shape in the label file (null: drawn here). A rectangle is [min corner, max corner]. */
+/** src: index of the shape in the label file (null: drawn here). A rectangle is [min corner, max corner]; a rotation
+ * (oriented box, X-AnyLabeling) its 4 corners. */
 export interface LabelShape {
   src: number | null;
-  kind: 'rectangle' | 'polygon';
+  kind: 'rectangle' | 'polygon' | 'rotation';
   label: string;
   points: Point[];
 }
@@ -198,6 +199,8 @@ export interface ImageLabels {
   height: number | null;
   shapes: LabelShape[];
   kept: number;
+  /** Image-level classes: the boolean entries of the file's top-level `flags` (LabelMe). */
+  flags: Record<string, boolean>;
 }
 
 export interface OpenedImage {
@@ -264,7 +267,11 @@ export interface Bridge {
   openAudioExport(): Promise<string>;
   pickImageFolder(): Promise<ImageFolder | null>;
   openImage(folderId: number, index: number): Promise<OpenedImage>;
-  saveLabels(folderId: number, index: number, edit: { stamp: number | null; width: number; height: number; shapes: LabelShape[] }): Promise<{ stamp: number | null }>;
+  saveLabels(
+    folderId: number,
+    index: number,
+    edit: { stamp: number | null; width: number; height: number; shapes: LabelShape[]; flags: Record<string, boolean> },
+  ): Promise<{ stamp: number | null }>;
   pickHookScript(filterName?: string): Promise<string | null>;
   pickHookPython(filterName?: string): Promise<string | null>;
   connectHook(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<HookInfo>;

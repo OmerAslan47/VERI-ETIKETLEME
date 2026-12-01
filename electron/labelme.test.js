@@ -70,7 +70,7 @@ test('only rectangles and polygons the editor can represent are editable', () =>
 test('reading a label file: none, BOM, kept shapes, size, invalid files', async () => {
   const dir = fresh();
   const image = path.join(dir, 'a.jpg');
-  assert.deepEqual(await readLabels(image), { stamp: null, width: null, height: null, shapes: [], kept: 0, base: [] });
+  assert.deepEqual(await readLabels(image), { stamp: null, width: null, height: null, shapes: [], kept: 0, base: [], flags: {} });
   const shapes = [
     { label: 'car', points: [[1, 1], [5, 5]], shape_type: 'rectangle' },
     { label: 'dot', points: [[3, 3]], shape_type: 'point' },
@@ -253,4 +253,128 @@ test('page input with holes or too many points in total is refused', () => {
   const many = Array.from({ length: 101 }, () => ({ src: null, kind: 'polygon', label: 'a', points }));
   assert.throws(() => edit(many), /IMAGE2D_BAD_REQUEST/);
   assert.equal(edit(many.slice(1)).shapes.length, 100);
+});
+
+/** @param {unknown} shapes @param {unknown} flags */
+const editF = (shapes, flags, stamp = /** @type {number | null} */ (null)) => checkEdit({ stamp, width: 100, height: 80, shapes, flags });
+const near = (/** @type {number} */ a, /** @type {number} */ b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} != ${b}`);
+const diamond = [[10, 10], [20, 20], [10, 30], [0, 20]];
+
+test('rotated boxes are editable when their 4 corners form a rectangle, either winding, points as stored', async () => {
+  assert.deepEqual(editableShape({ label: 'r', points: diamond, shape_type: 'rotation' }), { kind: 'rotation', label: 'r', points: diamond });
+  const ccw = [[10, 10], [0, 20], [10, 30], [20, 20]];
+  assert.deepEqual(editableShape({ label: 'r', points: ccw, shape_type: 'rotation' })?.points, ccw);
+  // Within 0.05 px of a rectangle.
+  const loose = [[0, 0], [10, 0], [10, 10.03], [0, 10]];
+  assert.deepEqual(editableShape({ label: 'r', points: loose, shape_type: 'rotation' })?.points, loose);
+  for (const points of [[[0, 0], [10, 0], [12, 10], [0, 10]], [[0, 0], [10, 0], [10, 10]], [[0, 0], [0, 0], [0, 0], [0, 0]], [[0, 0], [10, 0], [10, 0.005], [0, 0.005]]])
+    assert.equal(editableShape({ label: 'r', points, shape_type: 'rotation' }), null);
+  const dir = fresh();
+  const image = path.join(dir, 'a.jpg');
+  writeJson(labelPath(image), { shapes: [{ label: 'r', points: diamond, shape_type: 'rotation' }, { label: 'q', points: [[0, 0], [10, 0], [12, 10], [0, 10]], shape_type: 'rotation' }] });
+  const read = await readLabels(image);
+  assert.deepEqual([read.shapes.map((s) => [s.src, s.kind, s.points]), read.kept], [[[0, 'rotation', diamond]], 1]);
+});
+
+test('a rotation written: field order, direction, source fields kept, old direction replaced', async () => {
+  const dir = fresh();
+  const image = path.join(dir, 'a.jpg');
+  await writeLabels(image, edit([
+    { src: null, kind: 'rotation', label: 'r', points: diamond },
+    { src: null, kind: 'rotation', label: 's', points: [[0, 10], [10, 0], [20, 10], [10, 20]] },
+  ]));
+  let data = readJson(labelPath(image));
+  assert.deepEqual(Object.keys(data.shapes[0]), ['label', 'text', 'points', 'group_id', 'shape_type', 'flags', 'direction']);
+  assert.deepEqual({ ...data.shapes[0], direction: 0 }, { label: 'r', text: '', points: diamond, group_id: null, shape_type: 'rotation', flags: {}, direction: 0 });
+  near(data.shapes[0].direction, Math.PI / 4);
+  near(data.shapes[1].direction, (7 * Math.PI) / 4); // -45° + 360°
+  writeJson(labelPath(image), {
+    shapes: [
+      { label: 'r', text: 't', points: diamond, group_id: 3, shape_type: 'rotation', flags: { a: true }, direction: 9, score: 0.5 },
+      { label: 'b', points: [[1, 1], [5, 5]], shape_type: 'rectangle', direction: 1.5 },
+    ],
+  });
+  const read = await readLabels(image);
+  await writeLabels(image, edit([{ ...read.shapes[0], label: 'z', points: [[10, 10], [10, 30], [0, 30], [0, 10]] }, read.shapes[1]], read.stamp));
+  data = readJson(labelPath(image));
+  assert.deepEqual(Object.keys(data.shapes[0]), ['label', 'text', 'points', 'group_id', 'shape_type', 'flags', 'direction', 'score']);
+  assert.deepEqual({ ...data.shapes[0], direction: 0 }, {
+    label: 'z', text: 't', points: [[10, 10], [10, 30], [0, 30], [0, 10]], group_id: 3, shape_type: 'rotation', flags: { a: true }, direction: 0, score: 0.5,
+  });
+  near(data.shapes[0].direction, Math.PI / 2);
+  // A rectangle gets no direction; one it had is kept as it was.
+  assert.deepEqual(data.shapes[1], { label: 'b', text: '', points: [[1, 1], [5, 5]], group_id: null, shape_type: 'rectangle', flags: {}, direction: 1.5 });
+});
+
+test('a rotation sticking out of the image survives a save unchanged; a kind change is refused', async () => {
+  const dir = fresh();
+  const image = path.join(dir, 'a.jpg');
+  const out = [[-5.5, -5], [15, -5], [15, 95], [-5.5, 95]];
+  writeJson(labelPath(image), { shapes: [{ label: 'r', points: out, shape_type: 'rotation' }, { label: 'b', points: [[1, 1], [5, 5]], shape_type: 'rectangle' }] });
+  const read = await readLabels(image);
+  const { stamp } = await writeLabels(image, edit(read.shapes, read.stamp));
+  assert.deepEqual(readJson(labelPath(image)).shapes[0].points, out);
+  const again = await readLabels(image);
+  assert.equal(again.stamp, stamp);
+  await assert.rejects(writeLabels(image, edit([{ ...again.shapes[1], kind: 'rotation', points: [[1, 1], [5, 1], [5, 5], [1, 5]] }], stamp)), /IMAGE2D_BAD_REQUEST/);
+  await assert.rejects(writeLabels(image, edit([{ ...again.shapes[0], kind: 'polygon' }], stamp)), /IMAGE2D_BAD_REQUEST/);
+});
+
+test('page input: rotations are rounded, not clamped, and must be rectangles', () => {
+  assert.deepEqual(edit([{ src: null, kind: 'rotation', label: 'r', points: [[-5.123, -5], [150, -5], [150, 5], [-5.123, 5]] }]).shapes[0].points, [[-5.12, -5], [150, -5], [150, 5], [-5.12, 5]]);
+  const bad = [
+    [[0, 0], [10, 0], [12, 10], [0, 10]],
+    [[0, 0], [10, 0], [10, 10]],
+    [[0, 0], [10, 0], [10, NaN], [0, 10]],
+    [[0, 0], [10, 0], [10, 10], [0, 10], [0, 5]],
+  ];
+  for (const points of bad) assert.throws(() => edit([{ src: null, kind: 'rotation', label: 'r', points }]), /IMAGE2D_BAD_REQUEST/);
+});
+
+test('page input: image flags are optional booleans with real keys', () => {
+  assert.deepEqual(edit([]).flags, {});
+  assert.deepEqual(editF([], { cat: true, dog: false }).flags, { cat: true, dog: false });
+  const many = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`k${i}`, false]));
+  assert.equal(Object.keys(editF([], many).flags).length, 1000);
+  const bad = [null, [true], 'x', { a: 1 }, { a: null }, { '': true }, { '  ': true }, { ['x'.repeat(257)]: true }, { ...many, extra: true }, JSON.parse('{"__proto__": {"a": 1}}')];
+  for (const flags of bad) assert.throws(() => editF([], flags), /IMAGE2D_BAD_REQUEST/);
+  // A "__proto__" key is an ordinary flag, the prototype is not touched.
+  const proto = editF([], JSON.parse('{"__proto__": true}')).flags;
+  assert.equal(Object.getPrototypeOf(proto), Object.prototype);
+  assert.deepEqual(Object.entries(proto), [['__proto__', true]]);
+});
+
+test('image flags: read as booleans, merged on save, kept when the editor sends none', async () => {
+  const dir = fresh();
+  const image = path.join(dir, 'a.jpg');
+  writeFileSync(labelPath(image), '{"flags": {"note": "keep", "cat": false, "x": null, "__proto__": true}, "shapes": []}');
+  let read = await readLabels(image);
+  assert.deepEqual(Object.entries(read.flags), [['cat', false], ['__proto__', true]]);
+  assert.equal(Object.getPrototypeOf(read.flags), Object.prototype);
+  await writeLabels(image, editF([], { cat: true, dog: true }, read.stamp));
+  assert.deepEqual(Object.entries(readJson(labelPath(image)).flags), [['note', 'keep'], ['cat', true], ['x', null], ['__proto__', true], ['dog', true]]);
+  // No flags sent: the file's flags stay exactly as they are, even when they are not an object.
+  writeJson(labelPath(image), { flags: ['odd'], shapes: [] });
+  read = await readLabels(image);
+  assert.deepEqual(read.flags, {});
+  let next = await writeLabels(image, edit([{ src: null, kind: 'rectangle', label: 'a', points: [[1, 1], [5, 5]] }], read.stamp));
+  assert.deepEqual(readJson(labelPath(image)).flags, ['odd']);
+  next = await writeLabels(image, editF([], { cat: false }, next.stamp));
+  assert.deepEqual(readJson(labelPath(image)).flags, { cat: false });
+  writeJson(labelPath(image), { shapes: [] });
+  read = await readLabels(image);
+  await writeLabels(image, edit([], read.stamp));
+  assert.equal('flags' in readJson(labelPath(image)), false);
+});
+
+test('an image with only flags gets a file when one is true', async () => {
+  const dir = fresh();
+  const image = path.join(dir, 'a.jpg');
+  assert.deepEqual(await writeLabels(image, editF([], { cat: false, dog: false })), { stamp: null });
+  assert.equal(existsSync(labelPath(image)), false);
+  await writeLabels(image, editF([], { cat: false, dog: true }), { version: '0.1.0' });
+  assert.deepEqual(readJson(labelPath(image)), {
+    version: '0.1.0', flags: { cat: false, dog: true }, shapes: [], imagePath: 'a.jpg', imageData: null, imageHeight: 80, imageWidth: 100,
+  });
+  assert.deepEqual((await readLabels(image)).flags, { cat: false, dog: true });
 });

@@ -1,6 +1,7 @@
 // LabelMe / AnyLabeling label files for the 2D image editor (Electron-free; tests: labelme.test.js).
-// One JSON next to each image (<image name>.json), the layout AnyLabeling reads and writes. Rectangles and
-// polygons are editable; every other shape, every unknown field and the file's top-level fields are kept as read.
+// One JSON next to each image (<image name>.json), the layout AnyLabeling reads and writes. Rectangles, polygons
+// and rotated boxes (X-AnyLabeling "rotation") are editable, and so are the file's boolean top-level flags (image
+// classes); every other shape, every unknown field and the file's other top-level fields are kept as read.
 import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -11,10 +12,11 @@ const MAX_POINTS = 10_000;
 const MAX_TOTAL_POINTS = 1_000_000;
 const MAX_LABEL_LEN = 256;
 const MAX_SIDE = 100_000;
+const MAX_FLAGS = 1000;
 
 /** @typedef {[number, number]} Point */
-/** @typedef {{ src: number | null, kind: 'rectangle' | 'polygon', label: string, points: Point[] }} EditShape */
-/** @typedef {{ stamp: number | null, width: number, height: number, shapes: EditShape[] }} Edit */
+/** @typedef {{ src: number | null, kind: 'rectangle' | 'polygon' | 'rotation', label: string, points: Point[] }} EditShape */
+/** @typedef {{ stamp: number | null, width: number, height: number, shapes: EditShape[], flags: Record<string, boolean> }} Edit */
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 
@@ -94,11 +96,33 @@ function parseLabelFile(text) {
 const isPoint = (/** @type {unknown} */ p) =>
   Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'number' && Number.isFinite(p[0]) && Number.isFinite(p[1]);
 
+const isPlainObject = (/** @type {unknown} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * 4 points that form a rectangle within 0.05 px (opposite edges equal and opposite, adjacent edges at a right
+ * angle), with edges of at least 0.01 px. Either winding.
+ * @param {Point[]} points
+ */
+function isRectangle(points) {
+  if (points.length !== 4) return false;
+  const e = points.map((p, i) => [points[(i + 1) % 4][0] - p[0], points[(i + 1) % 4][1] - p[1]]);
+  const len = (/** @type {number} */ x, /** @type {number} */ y) => Math.hypot(x, y);
+  const [l0, l1] = [len(e[0][0], e[0][1]), len(e[1][0], e[1][1])];
+  return (
+    len(e[0][0] + e[2][0], e[0][1] + e[2][1]) <= 0.05 &&
+    len(e[1][0] + e[3][0], e[1][1] + e[3][1]) <= 0.05 &&
+    Math.abs(e[0][0] * e[1][0] + e[0][1] * e[1][1]) <= 0.05 * (l0 + l1) &&
+    l0 >= 0.01 &&
+    l1 >= 0.01
+  );
+}
+
 /**
  * The editable form of one stored shape, or null when the editor keeps it untouched: another shape_type, or a
- * rectangle or polygon it cannot represent. A missing shape_type means polygon (LabelMe, AnyLabeling).
+ * rectangle, polygon or rotation it cannot represent. A missing shape_type means polygon (LabelMe, AnyLabeling).
+ * A rotation keeps its 4 points as stored (either winding).
  * @param {unknown} value
- * @returns {{ kind: 'rectangle' | 'polygon', label: string, points: Point[] } | null}
+ * @returns {{ kind: 'rectangle' | 'polygon' | 'rotation', label: string, points: Point[] } | null}
  */
 export function editableShape(value) {
   if (!value || typeof value !== 'object') return null;
@@ -123,6 +147,7 @@ export function editableShape(value) {
     if (points.length > 1 && first && last && first[0] === last[0] && first[1] === last[1]) points.pop();
     return points.length >= 3 && points.length <= MAX_POINTS ? { kind: 'polygon', label: s.label, points } : null;
   }
+  if (type === 'rotation') return isRectangle(points) ? { kind: 'rotation', label: s.label, points } : null;
   return null;
 }
 
@@ -151,6 +176,7 @@ function splitShapes(stored) {
  * Reads the label file of an image. `stamp` is the file's modification time (null: no file); a save passes it
  * back so a file changed elsewhere in between is not overwritten. `src` is the shape's index in `base`, the
  * shapes as read, which the caller keeps for writeLabels: after a save the file's order changes, `base` does not.
+ * `flags`: the boolean entries of the file's top-level flags (image classes); other entries are kept on save.
  * Throws LABEL_INVALID (not JSON, no shapes list) or LABEL_UNREADABLE.
  * @param {string} imageFile
  */
@@ -163,30 +189,43 @@ export async function readLabels(imageFile) {
     mtime = (await stat(file)).mtimeMs;
     text = await readFile(file, 'utf8');
   } catch (err) {
-    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') return { stamp: null, width: null, height: null, shapes: [], kept: 0, base: [] };
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') return { stamp: null, width: null, height: null, shapes: [], kept: 0, base: [], flags: {} };
     throw new Error('LABEL_UNREADABLE');
   }
   const data = parseLabelFile(text);
   const { shapes, kept } = splitShapes(data.shapes);
   const side = (/** @type {unknown} */ v) => (Number.isInteger(v) && Number(v) > 0 ? Number(v) : null);
-  return { stamp: mtime, width: side(data.imageWidth), height: side(data.imageHeight), shapes, kept: kept.length, base: data.shapes };
+  /** @type {Record<string, boolean>} */
+  const flags = isPlainObject(data.flags) ? Object.fromEntries(Object.entries(/** @type {object} */ (data.flags)).filter(([, v]) => typeof v === 'boolean')) : {};
+  return { stamp: mtime, width: side(data.imageWidth), height: side(data.imageHeight), shapes, kept: kept.length, base: data.shapes, flags };
 }
 
 const round = (/** @type {number} */ v) => Math.round(v * 100) / 100;
 
 /**
- * Validates a save request from the page and clamps every point to the image. Throws IMAGE2D_BAD_REQUEST.
+ * Validates a save request from the page; rectangle and polygon points are clamped to the image, rotation points
+ * are not (a box read from a file may stick out and is saved as it is). Points are rounded to 2 decimals.
+ * `flags` (image classes) is optional. Throws IMAGE2D_BAD_REQUEST.
  * @param {unknown} value
  * @returns {Edit}
  */
 export function checkEdit(value) {
   const bad = () => new Error('IMAGE2D_BAD_REQUEST');
   if (!value || typeof value !== 'object') throw bad();
-  const { stamp, width, height, shapes } = /** @type {Record<string, unknown>} */ (value);
+  const { stamp, width, height, shapes, flags = {} } = /** @type {Record<string, unknown>} */ (value);
   const side = (/** @type {unknown} */ v) => Number.isInteger(v) && Number(v) >= 1 && Number(v) <= MAX_SIDE;
   if (!(stamp === null || (typeof stamp === 'number' && Number.isFinite(stamp)))) throw bad();
   if (!side(width) || !side(height) || !Array.isArray(shapes) || shapes.length > MAX_SHAPES) throw bad();
+  if (!isPlainObject(flags)) throw bad();
+  const flagEntries = Object.entries(/** @type {object} */ (flags));
+  const goodFlag = (/** @type {[string, unknown]} */ [k, v]) => typeof k === 'string' && !!k.trim() && k.length <= MAX_LABEL_LEN && typeof v === 'boolean';
+  if (flagEntries.length > MAX_FLAGS || !flagEntries.every(goodFlag)) throw bad();
   const [w, h] = [Number(width), Number(height)];
+  const exact = (/** @type {unknown} */ p) => {
+    if (!isPoint(p)) throw bad();
+    const [x, y] = /** @type {Point} */ (p);
+    return /** @type {Point} */ ([round(x), round(y)]);
+  };
   const clamp = (/** @type {unknown} */ p) => {
     if (!isPoint(p)) throw bad();
     const [x, y] = /** @type {Point} */ (p);
@@ -204,6 +243,11 @@ export function checkEdit(value) {
       if (!(src === null || (Number.isInteger(src) && Number(src) >= 0))) throw bad();
       if (typeof label !== 'string' || !label.trim() || label.length > MAX_LABEL_LEN) throw bad();
       if (!Array.isArray(points) || points.length > MAX_POINTS || (total += points.length) > MAX_TOTAL_POINTS) throw bad();
+      if (kind === 'rotation') {
+        const pts = Array.from(points, exact);
+        if (!isRectangle(pts)) throw bad();
+        return { src: /** @type {number | null} */ (src), kind, label, points: pts };
+      }
       const pts = Array.from(points, clamp);
       if (kind === 'rectangle') {
         if (pts.length !== 2) throw bad();
@@ -213,15 +257,26 @@ export function checkEdit(value) {
       if (kind !== 'polygon' || pts.length < 3 || pts.length > MAX_POINTS) throw bad();
       return { src: /** @type {number | null} */ (src), kind, label, points: pts };
     }),
+    flags: /** @type {Record<string, boolean>} */ (Object.fromEntries(flagEntries)),
   };
+}
+
+/** X-AnyLabeling's `direction` of a rotation (label_converter calculate_rotation_theta): angle of p1 - p0 in [0, 2π).
+ * @param {Point[]} points */
+function direction([[x0, y0], [x1, y1]]) {
+  let degrees = (Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI;
+  if (degrees < 0) degrees += 360;
+  return (degrees / 360) * 2 * Math.PI;
 }
 
 /**
  * Writes the editor's shapes into the image's label file. The file is read again: if it changed since `stamp`
- * (or appeared, or was removed) nothing is written (LABEL_CONFLICT). A shape with `src` keeps every field of
- * `base[src]` except label, points and shape_type; the shapes of `base` the editor keeps follow, unchanged.
- * A rectangle read with 4 corners is written with 4. No file is created for an image without shapes.
- * Written through a temporary file and a rename. Returns the new stamp.
+ * (or appeared, or was removed) nothing is written (LABEL_CONFLICT). A shape with `src` must keep the kind it was
+ * read as and keeps every field of `base[src]` except label, points and shape_type (a rotation also gets a new
+ * `direction`); the shapes of `base` the editor keeps follow, unchanged. A rectangle read with 4 corners is written
+ * with 4. `edit.flags` is merged into the file's top-level flags (no keys: they stay as they are). No file is
+ * created for an image without shapes and without a true flag. Written through a temporary file and a rename.
+ * Returns the new stamp.
  * @param {string} imageFile
  * @param {Edit} edit checked by checkEdit
  * @param {{ version?: string, base?: unknown[] }} [options] `version`: the writing app, for a new file;
@@ -242,20 +297,21 @@ export async function writeLabels(imageFile, edit, { version = '0.0.0', base } =
   if (mtime !== edit.stamp) throw new Error('LABEL_CONFLICT');
   const stored = base ?? current?.shapes ?? [];
   const split = splitShapes(stored);
-  const editable = new Set(split.shapes.map((s) => s.src));
+  const editable = new Map(split.shapes.map((s) => [s.src, s.kind]));
   const used = new Set();
   /** @type {unknown[]} */
   const shapes = edit.shapes.map(({ src, kind, label, points }) => {
     /** @type {Record<string, unknown>} */
     let from = {};
     if (src !== null) {
-      if (!editable.has(src) || used.has(src)) throw new Error('IMAGE2D_BAD_REQUEST');
+      if (editable.get(src) !== kind || used.has(src)) throw new Error('IMAGE2D_BAD_REQUEST');
       used.add(src);
       from = /** @type {Record<string, unknown>} */ (stored[src]);
     }
     const [[x0, y0], [x1, y1]] = points;
     const four = kind === 'rectangle' && Array.isArray(from.points) && from.points.length === 4;
     const { label: _l, text, points: _p, group_id, shape_type: _t, flags, ...rest } = from;
+    const { direction: _d, ...others } = rest;
     return {
       label,
       text: 'text' in from ? text : '',
@@ -263,14 +319,17 @@ export async function writeLabels(imageFile, edit, { version = '0.0.0', base } =
       group_id: 'group_id' in from ? group_id : null,
       shape_type: kind,
       flags: 'flags' in from ? flags : {},
-      ...rest,
+      ...(kind === 'rotation' ? { direction: direction(points), ...others } : rest),
     };
   });
   shapes.push(...split.kept);
-  if (!current && shapes.length === 0) return { stamp: null };
+  const flagged = Object.keys(edit.flags).length > 0;
+  if (!current && shapes.length === 0 && !Object.values(edit.flags).some((v) => v)) return { stamp: null };
+  /** @type {Record<string, unknown>} */
+  const top = flagged ? { flags: isPlainObject(current?.flags) ? { .../** @type {object} */ (current?.flags), ...edit.flags } : { ...edit.flags } } : {};
   const data = current
-    ? { ...current, shapes, imageHeight: edit.height, imageWidth: edit.width }
-    : { version, flags: {}, shapes, imagePath: path.basename(imageFile), imageData: null, imageHeight: edit.height, imageWidth: edit.width };
+    ? { ...current, ...top, shapes, imageHeight: edit.height, imageWidth: edit.width }
+    : { version, flags: { ...edit.flags }, shapes, imagePath: path.basename(imageFile), imageData: null, imageHeight: edit.height, imageWidth: edit.width };
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { fill, type Lang, type Translate } from '../../i18n/index.ts';
 import {
-  clampPoint, corners, fitView, fitWidthView, insertPoint, moveCorner, moveShape, nearestEdge, nearestPoint, pick,
-  rectFrom, removePoint, toImage, toScreen, wheelFactor, zoomAt, ZOOM_STEP, type Point, type Shape, type View,
+  angleBetween, clampPoint, corners, degrees, fitView, fitWidthView, insertPoint, insideImage, moveCorner, moveShape,
+  nearestEdge, nearestPoint, obbFrom, pick, rectFrom, removePoint, rotateShape, rotationHandle, toImage, toScreen,
+  wheelFactor, zoomAt, ZOOM_STEP, type Point, type Shape, type View,
 } from './geometry.ts';
 import * as store from './store.ts';
 
@@ -10,14 +11,22 @@ const GRAB = 7; // screen px: distance that grabs a point or an edge
 const CLOSE = 9; // screen px: a click this close to the first point closes the polygon
 const MIN_BOX = 3; // screen px: a smaller box is dropped
 const DRAG = 4; // screen px: movement that turns a click into a drag
+const HANDLE = 24; // screen px: the rotation handle's distance from an oriented box's top edge
+const SNAP = Math.PI / 12; // Shift while turning: 15° steps
+const DEG = Math.PI / 180;
+// Z / X turn the selected oriented box counterclockwise 10° / 1°, C / V clockwise 1° / 10°.
+const TURN: Record<string, number> = { KeyZ: -10 * DEG, KeyX: -DEG, KeyC: DEG, KeyV: 10 * DEG };
+// Keys left to a focused checkbox or radio; every other canvas shortcut still works there.
+const CONTROL_KEYS = new Set(['Space', 'Enter', 'NumpadEnter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
 type Draft =
-  | { kind: 'rectangle'; a: Point; b: Point; down: Point; dragged: boolean; waiting: boolean }
+  | { kind: 'rectangle'; as: 'rectangle' | 'rotation'; a: Point; b: Point; down: Point; dragged: boolean; waiting: boolean }
   | { kind: 'polygon'; points: Point[]; hover: Point };
 type Drag =
   | { type: 'pan'; sx: number; sy: number; view: View }
   | { type: 'move'; start: Point; shape: Shape }
-  | { type: 'point'; index: number; shape: Shape };
+  | { type: 'point'; index: number; shape: Shape }
+  | { type: 'rotate'; start: Point; shape: Shape };
 
 type Hover = { id: number | null; vertex: { id: number; index: number } | null };
 
@@ -66,9 +75,10 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
   const client = useRef<Point>([0, 0]); // last pointer position in the window, where the label dialog opens
   const hover = useRef<Hover>({ id: null, vertex: null });
   const [cursor, setCursor] = useState<Point | null>(null);
+  const [, bump] = useState(0); // forces a status-line update while rotating even outside the image
   const zoom = useSyncExternalStore(zoomStore.subscribe, zoomStore.get);
   const [panning, setPanning] = useState(false);
-  const [aim, setAim] = useState<'vertex' | 'shape' | null>(null); // what the pointer is over, for the cursor
+  const [aim, setAim] = useState<'vertex' | 'shape' | 'rotate' | null>(null); // what the pointer is over, for the cursor
 
   // Everything below reads refs and store.getState(), so handlers registered once never see stale state.
   const requestDraw = () => {
@@ -108,6 +118,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       ctx.stroke();
       if (selected) handles(ctx, pts, color);
       else dots(ctx, pts, color);
+      if (selected && shape.kind === 'rotation' && !st.readOnly && st.tool === 'select') knob(ctx, shape, color);
       if (h.vertex?.id === shape.id && pts[h.vertex.index]) ring(ctx, pts[h.vertex.index], color);
     }
     if (st.showTexts) for (const shape of shown) tag(ctx, shape);
@@ -204,6 +215,24 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     ctx.stroke();
   }
 
+  /** The rotation handle of the selected oriented box: a stem from the middle of its top edge (p0–p1) and a knob. */
+  function knob(ctx: CanvasRenderingContext2D, shape: Shape, color: string) {
+    const [a, b] = shape.points;
+    const [mx, my] = toScreen(view.current, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+    const [x, y] = toScreen(view.current, rotationHandle(shape, HANDLE / view.current.scale));
+    ctx.beginPath();
+    ctx.moveTo(mx, my);
+    ctx.lineTo(x, y);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, 6, 0, 2 * Math.PI);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+    ctx.stroke();
+  }
+
   /** Square handles; `big` marks the point that closes a polygon. */
   function handles(ctx: CanvasRenderingContext2D, pts: Point[], color: string, big = -1) {
     pts.forEach((p, i) => {
@@ -273,6 +302,15 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     return { id: pick(visible, p)?.id ?? null, vertex: null };
   }
 
+  /** The selected oriented box when p is on its rotation handle. */
+  function onKnob(p: Point): Shape | null {
+    const st = store.getState();
+    const shape = st.shapes.find((x) => x.id === st.selected);
+    if (shape?.kind !== 'rotation' || st.readOnly || st.tool !== 'select' || st.hidden.includes(shape.id)) return null;
+    const [x, y] = rotationHandle(shape, HANDLE / view.current.scale);
+    return Math.hypot(x - p[0], y - p[1]) <= GRAB / view.current.scale ? shape : null;
+  }
+
   const screenPos = (e: { clientX: number; clientY: number }): Point => {
     const r = canvasRef.current!.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
@@ -282,7 +320,11 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     draft.current = null;
     const [[x0, y0], [x1, y1]] = rectFrom(d.a, d.b);
     const scale = view.current.scale;
-    if ((x1 - x0) * scale >= MIN_BOX && (y1 - y0) * scale >= MIN_BOX) store.addShape('rectangle', [[x0, y0], [x1, y1]], client.current);
+    if ((x1 - x0) * scale >= MIN_BOX && (y1 - y0) * scale >= MIN_BOX) {
+      // An oriented box starts unturned: its 4 corners from the top left, clockwise (X-AnyLabeling).
+      const points: Point[] = d.as === 'rotation' ? [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] : [[x0, y0], [x1, y1]];
+      store.addShape(d.as, points, client.current);
+    }
     requestDraw();
   }
 
@@ -310,9 +352,9 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     if (e.button !== 0) return;
     const editable = !st.readOnly;
     const d = draft.current;
-    if (st.tool === 'rectangle' && editable) {
+    if ((st.tool === 'rectangle' || st.tool === 'rotation') && editable) {
       if (d?.kind === 'rectangle' && d.waiting) return finishRect({ ...d, b: inside });
-      draft.current = { kind: 'rectangle', a: inside, b: inside, down: [sx, sy], dragged: false, waiting: false };
+      draft.current = { kind: 'rectangle', as: st.tool, a: inside, b: inside, down: [sx, sy], dragged: false, waiting: false };
       return requestDraw();
     }
     if (st.tool === 'polygon' && editable) {
@@ -324,6 +366,8 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       }
       return requestDraw();
     }
+    const turning = editable && onKnob(p);
+    if (turning) return void (drag.current = { type: 'rotate', start: p, shape: turning });
     // As AnyLabeling: a point of any shape can be grabbed, which selects that shape.
     const h = under(p);
     const target = st.shapes.find((x) => x.id === h.vertex?.id);
@@ -362,14 +406,28 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     if (!g && st.tool === 'select' && st.bitmap) {
       const h = under(p);
       hover.current = h;
-      setAim(st.readOnly ? null : h.vertex ? 'vertex' : h.id !== null ? 'shape' : null);
+      setAim(st.readOnly ? null : onKnob(p) ? 'rotate' : h.vertex ? 'vertex' : h.id !== null ? 'shape' : null);
     }
     if (g?.type === 'pan') {
       view.current = { ...g.view, x: g.view.x + sx - g.sx, y: g.view.y + sy - g.sy };
       autoFit.current = false;
     }
     else if (g?.type === 'move') preview.current = moveShape(g.shape, p[0] - g.start[0], p[1] - g.start[1], st.width, st.height);
-    else if (g?.type === 'point') preview.current = moveCorner(g.shape, g.index, clampPoint(p, st.width, st.height));
+    else if (g?.type === 'point') {
+      // An oriented box keeps its angle, so a corner inside the image can still push another one out: not shown
+      // unless the box already stuck out before the drag.
+      const next = moveCorner(g.shape, g.index, clampPoint(p, st.width, st.height));
+      if (next.kind !== 'rotation' || insideImage(next, st.width, st.height) || !insideImage(g.shape, st.width, st.height)) {
+        preview.current = next;
+      }
+    } else if (g?.type === 'rotate') {
+      const { cx, cy, angle } = obbFrom(g.shape.points);
+      let delta = angleBetween([cx, cy], g.start, p);
+      if (e.shiftKey) delta = Math.round((angle + delta) / SNAP) * SNAP - angle;
+      const next = rotateShape(g.shape, delta);
+      if (insideImage(next, st.width, st.height) || !insideImage(g.shape, st.width, st.height)) preview.current = next;
+      bump((n) => n + 1);
+    }
     else if (d?.kind === 'rectangle') {
       const moved = (e.buttons & 1) === 1 && Math.hypot(sx - d.down[0], sy - d.down[1]) >= DRAG;
       draft.current = { ...d, b: clampPoint(p, st.width, st.height), dragged: d.dragged || (!d.waiting && moved) };
@@ -381,7 +439,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     const g = drag.current;
     drag.current = null;
     setPanning(false);
-    if (g?.type === 'move' || g?.type === 'point') {
+    if (g?.type === 'move' || g?.type === 'point' || g?.type === 'rotate') {
       const next = preview.current;
       preview.current = null;
       const changed = next && next.points.some((q, i) => q[0] !== g.shape.points[i]?.[0] || q[1] !== g.shape.points[i]?.[1]);
@@ -452,7 +510,11 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
   // Keys by physical position (e.code), so R, P, A, D … work on every keyboard layout.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest?.('input, textarea, select, [contenteditable="true"], dialog')) return;
+      const el = e.target instanceof Element ? e.target : null;
+      const input = el?.closest('input');
+      const toggle = !!input && (input.type === 'checkbox' || input.type === 'radio');
+      if (el?.closest('textarea, select, [contenteditable="true"], dialog') || (input && !toggle)) return;
+      if (toggle && CONTROL_KEYS.has(e.code)) return;
       const st = store.getState();
       if (st.ask) return; // the label dialog is open
       const d = draft.current;
@@ -488,6 +550,16 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         store.nudge(arrow[0] * step, arrow[1] * step);
         return e.preventDefault();
       }
+      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+      // Shift+1–9 toggle an image class before zoom keys (Turkish Q: Shift+4 types '+'); no class there falls through.
+      if (e.shiftKey && digit) {
+        const name = st.classes[Number(digit[1]) - 1];
+        if (name) {
+          store.toggleClass(name);
+          e.preventDefault();
+          return requestDraw();
+        }
+      }
       if (zoomKey) {
         command(zoomKey);
         return e.preventDefault();
@@ -502,11 +574,27 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         case 'KeyP':
           if (canDraw) store.setTool('polygon');
           break;
-        case 'KeyV':
-          store.setTool('select');
+        case 'KeyO':
+          if (canDraw) store.setTool('rotation');
           break;
+        case 'KeyZ':
+        case 'KeyX':
+        case 'KeyC':
+        case 'KeyV': {
+          // With an oriented box selected these turn it; otherwise V is the edit tool (AnyLabeling).
+          const sel = st.shapes.find((x) => x.id === st.selected);
+          if (st.tool === 'select' && sel?.kind === 'rotation' && !d) store.rotateSelected(TURN[e.code]);
+          else if (e.code === 'KeyV') store.setTool('select');
+          else return;
+          break;
+        }
         case 'Escape':
-          if (d) draft.current = null;
+          if (drag.current) {
+            drag.current = null;
+            preview.current = null;
+            setPanning(false);
+            bump((n) => n + 1);
+          } else if (d) draft.current = null;
           else if (st.tool !== 'select') store.setTool('select');
           else store.select(null);
           break;
@@ -540,10 +628,11 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
           fit();
           break;
         default: {
-          const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
-          const label = digit ? st.labels[Number(digit[1]) - 1] : undefined;
-          if (!label) return;
-          store.chooseLabel(label);
+          // 1–9 pick a shape label (Shift+1–9 image classes are handled above before zoomKey).
+          if (e.shiftKey || !digit) return;
+          const name = st.labels[Number(digit[1]) - 1];
+          if (!name) return;
+          store.chooseLabel(name);
         }
       }
       e.preventDefault();
@@ -565,9 +654,12 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     };
   }, []);
 
-  // A new image is fitted; a tool or image change drops a half-drawn shape.
+  // A new image is fitted; a tool or image change drops a half-drawn shape or an active drag.
   useEffect(() => {
     draft.current = null;
+    drag.current = null;
+    preview.current = null;
+    setPanning(false);
     hover.current = { id: null, vertex: null };
     setAim(null);
     if (s.bitmap !== fitted.current) fit();
@@ -577,6 +669,9 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
   const num = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format;
   const percent = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: 0 }).format;
   const drawing = s.tool !== 'select' && !s.readOnly;
+  const chosen = s.shapes.find((x) => x.id === s.selected);
+  // While a box is being turned its preview shows the angle (each rotate move bumps a render tick).
+  const turned = chosen?.kind === 'rotation' ? (preview.current?.id === chosen.id ? preview.current : chosen) : null;
   return (
     <div className="editor-canvas-wrap">
       <div className="editor-canvas">
@@ -603,6 +698,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         {s.bitmap && <span>{fill(t('screen.image-2d.size'), { width: num(s.width), height: num(s.height) })}</span>}
         {s.bitmap && <span>{fill(t('screen.image-2d.zoom'), { zoom: percent(zoom) })}</span>}
         {cursor && <span>{fill(t('screen.image-2d.cursor'), { x: num(cursor[0]), y: num(cursor[1]) })}</span>}
+        {turned && <span>{fill(t('screen.image-2d.angle'), { angle: num(degrees(turned)) })}</span>}
       </p>
     </div>
   );

@@ -642,6 +642,10 @@ button.primary {
   cursor: move;
 }
 
+.editor-canvas canvas.rotate {
+  cursor: grab;
+}
+
 .editor-canvas canvas.panning {
   cursor: grabbing;
 }
@@ -666,13 +670,14 @@ button.primary {
   text-align: center;
 }
 
-/* Docks: Objects, Labels, Files, each with a title bar, sharing the column. */
+/* Docks: Classes, Objects, Labels, Files, each with a title bar, sharing the column. */
 .editor-docks {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
   min-height: 0;
+  overflow-y: auto;
 }
 
 .dock {
@@ -689,6 +694,46 @@ button.primary {
 .dock-labels,
 .dock-files {
   flex-grow: 1.3;
+}
+
+/* Image classes: as tall as its few rows, so the other docks keep their room, never crushed below 110px. */
+/* Image classes: as tall as its content and never squeezed (its list scrolls past 160px); at short window heights
+   the dock column scrolls instead. */
+.dock-classes {
+  flex: none;
+}
+
+.dock-classes .dock-list {
+  flex: none;
+  min-height: 32px;
+  max-height: 160px;
+}
+
+.dock-check.dock-class {
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.dock-check.dock-class:hover {
+  background: var(--hover);
+}
+
+.dock-class input[type='radio'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0 6px;
+  accent-color: var(--accent);
+}
+
+.dock-class kbd {
+  color: var(--muted);
+  font: 12px var(--sans);
 }
 
 .dock h2 {

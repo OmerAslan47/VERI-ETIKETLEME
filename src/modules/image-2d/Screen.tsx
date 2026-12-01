@@ -9,7 +9,7 @@ import LabelDialog from './LabelDialog.tsx';
 import manifest from './index.ts';
 import * as store from './store.ts';
 
-const KEYS = ['tools', 'polygon', 'edit', 'labels', 'view', 'nav', 'clipboard'] as const;
+const KEYS = ['tools', 'polygon', 'rotation', 'edit', 'labels', 'classes', 'view', 'nav', 'clipboard'] as const;
 const ROW = 32; // px, one row of the image list
 
 type ToolProps = { icon: IconName; label: string; keys?: string; onClick: () => void; disabled?: boolean; pressed?: boolean };
@@ -105,15 +105,18 @@ function FileList({ folder, index, query, t }: { folder: ImageFolder; index: num
 }
 
 // 2D image labeling, laid out as AnyLabeling: tool strip, canvas, and the Objects, Labels and Files docks.
-// Boxes and polygons on a folder of images, saved as LabelMe / AnyLabeling JSON.
+// Boxes, oriented boxes, polygons and image classes on a folder of images, saved as LabelMe / AnyLabeling JSON.
 export default function Screen({ t, lang }: ScreenProps) {
   const s = useSyncExternalStore(store.subscribe, store.getState);
   const [newLabel, setNewLabel] = useState('');
+  const [newClass, setNewClass] = useState('');
   const [query, setQuery] = useState('');
   const num = new Intl.NumberFormat(lang).format;
   const image = s.folder?.images[s.index];
   const canDraw = !!s.bitmap && !s.readOnly;
   const canEdit = canDraw && s.selected !== null;
+  // Radios only when single-class mode is on and at most one class is on, so multi-class files show all true flags.
+  const asRadio = s.singleClass && s.classes.filter((name) => store.isOn(s.flags, name)).length <= 1;
   const counts = new Map<string, number>();
   for (const shape of s.shapes) counts.set(shape.label, (counts.get(shape.label) ?? 0) + 1);
 
@@ -184,6 +187,7 @@ export default function Screen({ t, lang }: ScreenProps) {
           <hr />
           <Tool icon="polygon" label={t('screen.image-2d.tool.polygon')} keys="P" onClick={() => store.setTool('polygon')} disabled={!canDraw} pressed={s.tool === 'polygon'} />
           <Tool icon="rectangle" label={t('screen.image-2d.tool.rectangle')} keys="R" onClick={() => store.setTool('rectangle')} disabled={!canDraw} pressed={s.tool === 'rectangle'} />
+          <Tool icon="rotation" label={t('screen.image-2d.tool.rotation')} keys="O" onClick={() => store.setTool('rotation')} disabled={!canDraw} pressed={s.tool === 'rotation'} />
           <Tool icon="select" label={t('screen.image-2d.tool.select')} keys="V, Ctrl+J" onClick={() => store.setTool('select')} pressed={s.tool === 'select'} />
           <hr />
           <Tool icon="editLabel" label={t('screen.image-2d.editLabel')} keys="Ctrl+E" onClick={() => store.editLabel([innerWidth / 2, innerHeight / 3])} disabled={!canEdit} />
@@ -217,6 +221,59 @@ export default function Screen({ t, lang }: ScreenProps) {
         </div>
 
         <aside className="editor-docks">
+          <section className="dock dock-classes">
+            <h2>{t('screen.image-2d.classes')}</h2>
+            {s.classes.length === 0 && <p className="hint">{t('screen.image-2d.noClasses')}</p>}
+            <ul className="dock-list">
+              {s.classes.map((name, i) => (
+                <li key={name}>
+                  <label className="dock-check dock-class">
+                    <input
+                      type={asRadio ? 'radio' : 'checkbox'}
+                      name="image-class"
+                      checked={store.isOn(s.flags, name)}
+                      disabled={!canDraw}
+                      // A radio cannot be turned off by clicking it or pressing Space; handle both here.
+                      onClick={() => store.toggleClass(name)}
+                      onKeyDown={(e) => {
+                        if (asRadio && e.key === ' ' && store.isOn(s.flags, name)) {
+                          e.preventDefault();
+                          store.toggleClass(name);
+                        }
+                      }}
+                      onChange={() => {}}
+                    />
+                    <span className="editor-name">{name}</span>
+                    {i < 9 && <kbd>{`Shift+${i + 1}`}</kbd>}
+                  </label>
+                </li>
+              ))}
+            </ul>
+            <form
+              className="editor-add"
+              onSubmit={(e) => {
+                e.preventDefault();
+                store.addClass(newClass);
+                setNewClass('');
+              }}
+            >
+              <input
+                value={newClass}
+                maxLength={256}
+                onChange={(e) => setNewClass(e.target.value)}
+                placeholder={t('screen.image-2d.newClass')}
+                aria-label={t('screen.image-2d.newClass')}
+              />
+              <button type="submit" disabled={!newClass.trim()}>
+                {t('screen.image-2d.addLabel')}
+              </button>
+            </form>
+            <label className="dock-check">
+              <input type="checkbox" checked={s.singleClass} onChange={(e) => store.setSingleClass(e.target.checked)} />
+              <span>{t('screen.image-2d.singleClass')}</span>
+            </label>
+          </section>
+
           <section className="dock">
             <h2>{fill(t('screen.image-2d.shapes'), { count: num(s.shapes.length) })}</h2>
             <ul className="dock-list">
@@ -313,7 +370,7 @@ export default function Screen({ t, lang }: ScreenProps) {
           ))}
         </ul>
       </details>
-      <PlannedSlots manifest={manifest} t={t} ready={['bbox', 'polygon']} />
+      <PlannedSlots manifest={manifest} t={t} ready={['classification', 'bbox', 'polygon', 'obb']} />
       <LabelDialog t={t} lang={lang} />
     </article>
   );
