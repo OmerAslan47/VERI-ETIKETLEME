@@ -46,10 +46,14 @@ export interface AudioPlan {
   longestSec: number;
 }
 
+export type ConvertFrom = 'coco' | 'yolo' | 'labelme';
+export type ConvertTarget = 'yolo' | 'yolo-obb' | 'coco';
+
 /** Counts of everything a reader or writer skipped or simplified (see electron/convert.js WARNINGS). */
 export type ConvertWarnings = Record<
   | 'missingImage' | 'unknownClass' | 'badBox' | 'badPolygon' | 'crowd' | 'rle' | 'keypoints' | 'multiPolygon'
-  | 'noSize' | 'noLabels' | 'duplicateName' | 'badName' | 'boxPolygon',
+  | 'noSize' | 'noLabels' | 'duplicateName' | 'badName' | 'boxPolygon'
+  | 'points' | 'otherShape' | 'imageFlags' | 'badLabelFile' | 'polygonAsBox' | 'obbClipped',
   number
 >;
 
@@ -58,9 +62,10 @@ export interface ConvertSource {
   images: number;
   objects: number;
   polygons: number;
+  obb: number;
   categories: number;
   warnings: ConvertWarnings;
-  /** Folder that receives a new <source name>_yolo or _coco folder. */
+  /** Folder that receives a new <source name>_yolo, _yolo-obb or _coco folder. */
   outputParent: string;
 }
 
@@ -298,9 +303,9 @@ export interface Bridge {
   /** done of total bytes read; total 0 right after the start. */
   onPointProgress(callback: (progress: { done: number; total: number }) => void): () => void;
   openPointOutputFolder(): Promise<string>;
-  pickConvertSource(options: { from: 'coco' | 'yolo'; filterName: string }): Promise<ConvertSource | null>;
+  pickConvertSource(options: { from: ConvertFrom; filterName: string }): Promise<ConvertSource | null>;
   pickConvertOutputFolder(): Promise<string | null>;
-  runConvert(options: { polygons: boolean }): Promise<ConvertResult>;
+  runConvert(options: { polygons: boolean; target: ConvertTarget }): Promise<ConvertResult>;
   cancelConvert(): Promise<void>;
   /** done of total images read or written; total 0 while the count is not known yet (a COCO file is parsed in one go). */
   onConvertProgress(callback: (progress: { done: number; total: number }) => void): () => void;

@@ -1,25 +1,27 @@
-// YOLO ↔ COCO conversion, built like Datumaro and FiftyOne: one reader per format fills an intermediate dataset,
-// one writer per format turns it into files, so a new format is one more reader and writer.
+// YOLO, COCO and LabelMe conversion, built like Datumaro and FiftyOne: one reader per format fills an intermediate
+// dataset, one writer per format turns it into files, so a new format is one more reader and writer.
 // No Electron imports, so Node tests can run it.
 //
 // Intermediate dataset: { categories: string[], images: Image[], warnings: Record<string, number> }
 //   Image: { file: path relative to the image root ('/' separators), width, height, objects: Obj[] }
-//   Obj:   { category: index into categories, bbox: [x, y, w, h] in pixels, polygon?: [x1, y1, x2, y2, …] in pixels }
+//   Obj:   { category: index into categories, bbox: [x, y, w, h] in pixels, polygon?: [x1, y1, …], obb?: [x1, y1, …, x4, y4] }
 import { mkdir, open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { start } from './ffmpeg.js';
+import { editableShape, labelPath } from './labelme.js';
 
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tif', '.tiff']);
 export const WARNINGS = [
   'missingImage', 'unknownClass', 'badBox', 'badPolygon', 'crowd', 'rle', 'keypoints', 'multiPolygon', 'noSize', 'noLabels',
   'duplicateName', 'badName', 'boxPolygon',
+  'points', 'otherShape', 'imageFlags', 'badLabelFile', 'polygonAsBox', 'obbClipped',
 ];
 /** @returns {Record<string, number>} */
 const newWarnings = () => Object.fromEntries(WARNINGS.map((w) => [w, 0]));
 /** @param {number} x */
 const r2 = (x) => Math.round(x * 100) / 100;
 
-/** @typedef {{ category: number, bbox: number[], polygon?: number[] }} Obj */
+/** @typedef {{ category: number, bbox: number[], polygon?: number[], obb?: number[] }} Obj */
 /** @typedef {{ file: string, width: number, height: number, objects: Obj[] }} Image */
 /** @typedef {{ categories: string[], images: Image[], warnings: Record<string, number> }} Dataset */
 
@@ -143,9 +145,9 @@ const BAD_NAME = /[<>:"|?*\u0000-\u001f]|[. ]$/;
  * Writes a label file for every image where Ultralytics looks for it (an empty file means background) and data.yaml.
  * @param {Dataset} dataset
  * @param {string} outDir
- * @param {{ polygons: boolean, onProgress?: (done: number, total: number) => void, signal?: AbortSignal }} options
+ * @param {{ polygons: boolean, obb?: boolean, onProgress?: (done: number, total: number) => void, signal?: AbortSignal }} options
  */
-export async function writeYolo(dataset, outDir, { polygons, onProgress, signal }) {
+export async function writeYolo(dataset, outDir, { polygons, obb = false, onProgress, signal }) {
   const warnings = newWarnings();
   const seen = new Set();
   let images = 0, objects = 0;
@@ -172,11 +174,23 @@ export async function writeYolo(dataset, outDir, { polygons, onProgress, signal 
     seen.add(labelFile.toLowerCase());
     const lines = im.objects.map((o) => {
       const [x, y, w, h] = o.bbox;
+      if (obb) {
+        if (!o.obb && o.polygon) warnings.polygonAsBox++;
+        const corners = o.obb ?? [x, y, x + w, y, x + w, y + h, x, y + h];
+        let clipped = false;
+        const norm = corners.map((v, idx) => {
+          const n = v / (idx % 2 ? im.height : im.width);
+          if (n < 0 || n > 1) clipped = true;
+          return unit(n);
+        });
+        if (clipped) warnings.obbClipped++;
+        return [o.category, ...norm].join(' ');
+      }
       if (!polygons) return [o.category, unit((x + w / 2) / im.width), unit((y + h / 2) / im.height), unit(w / im.width), unit(h / im.height)].join(' ');
       // Polygon mode writes a box as its 4 corners: Ultralytics reads a file with one polygon line as all polygons.
       if (!o.polygon) warnings.boxPolygon++;
       const p = o.polygon ?? [x, y, x + w, y, x + w, y + h, x, y + h];
-      return [o.category, ...p.map((v, i) => unit(v / (i % 2 ? im.height : im.width)))].join(' ');
+      return [o.category, ...p.map((v, idx) => unit(v / (idx % 2 ? im.height : im.width)))].join(' ');
     });
     await mkdir(path.dirname(labelFile), { recursive: true });
     await writeFile(labelFile, lines.length ? `${lines.join('\n')}\n` : '');
@@ -579,5 +593,124 @@ export async function readYolo(dir, { onProgress, signal } = {}) {
   }
   if (signal?.aborted) throw new Error('CANCELLED');
   if (!images.length && !warnings.noSize) throw new Error('CONVERT_INVALID');
+  return { categories, images, warnings };
+}
+
+/** Deterministic Unicode code-point order (locale-independent). @param {string} a @param {string} b */
+function compareCodePoints(a, b) {
+  const ai = a[Symbol.iterator](), bi = b[Symbol.iterator]();
+  for (;;) {
+    const x = ai.next(), y = bi.next();
+    if (x.done || y.done) return x.done && y.done ? 0 : x.done ? -1 : 1;
+    const d = /** @type {number} */ (x.value.codePointAt(0)) - /** @type {number} */ (y.value.codePointAt(0));
+    if (d !== 0) return d;
+  }
+}
+
+/**
+ * Reads a LabelMe / AnyLabeling folder (one .json next to each image, as the 2D editor writes; imagePath inside the
+ * JSON is ignored). Images without a .json are background; broken JSON skips the image (badLabelFile). Categories are
+ * the unique kept labels sorted by Unicode code point.
+ * @param {string} dir
+ * @param {{ onProgress?: (done: number, total: number) => void, signal?: AbortSignal }} [options]
+ * @returns {Promise<Dataset>}
+ */
+export async function readLabelme(dir, { onProgress, signal } = {}) {
+  if (signal?.aborted) throw new Error('CANCELLED');
+  const warnings = newWarnings();
+  const files = (await listImages(dir, '', [], signal)).sort();
+  /** @type {{ file: string, width: number, height: number, objects: { label: string, bbox: number[], polygon?: number[], obb?: number[] }[] }[]} */
+  const rawImages = [];
+  /** @type {Set<string>} */
+  const labels = new Set();
+  /** @param {unknown} v */
+  const positive = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  for (const [i, rel] of files.entries()) {
+    if (signal?.aborted) throw new Error('CANCELLED');
+    if (i % 100 === 0) onProgress?.(i, files.length);
+    const file = path.join(dir, rel);
+    /** @type {string | null} */
+    let text = null;
+    try {
+      text = await readFile(labelPath(file), 'utf8');
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
+        warnings.badLabelFile++;
+        continue;
+      }
+    }
+    /** @type {Record<string, unknown> | null} */
+    let data = null;
+    if (text !== null) {
+      try {
+        const parsed = JSON.parse(text.replace(/^\ufeff/, ''));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+        if (parsed.shapes !== undefined && !Array.isArray(parsed.shapes)) throw new Error();
+        data = parsed;
+      } catch {
+        warnings.badLabelFile++;
+        continue;
+      }
+    }
+    const size =
+      data && positive(data.imageWidth) && positive(data.imageHeight)
+        ? { width: /** @type {number} */ (data.imageWidth), height: /** @type {number} */ (data.imageHeight) }
+        : await imageSize(file).catch(() => null);
+    if (!size) {
+      warnings.noSize++;
+      continue;
+    }
+    if (data?.flags && typeof data.flags === 'object' && !Array.isArray(data.flags) && Object.values(data.flags).some((v) => v === true)) {
+      warnings.imageFlags++;
+    }
+    /** @type {{ label: string, bbox: number[], polygon?: number[], obb?: number[] }[]} */
+    const objects = [];
+    for (const raw of /** @type {unknown[]} */ (data?.shapes ?? [])) {
+      const shape = editableShape(raw);
+      if (!shape) {
+        warnings.otherShape++;
+        continue;
+      }
+      if (shape.kind === 'point') {
+        warnings.points++;
+        continue;
+      }
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const [px, py] of shape.points) {
+        if (px < x0) x0 = px;
+        if (py < y0) y0 = py;
+        if (px > x1) x1 = px;
+        if (py > y1) y1 = py;
+      }
+      const bbox = clipBox([x0, y0, x1 - x0, y1 - y0], size);
+      if (!bbox) {
+        warnings.badBox++;
+        continue;
+      }
+      labels.add(shape.label);
+      if (shape.kind === 'rectangle') objects.push({ label: shape.label, bbox });
+      else if (shape.kind === 'polygon') objects.push({ label: shape.label, bbox, polygon: shape.points.flat() });
+      else {
+        const corners = shape.points.flat();
+        objects.push({ label: shape.label, bbox, polygon: corners, obb: [...corners] });
+      }
+    }
+    rawImages.push({ file: rel.split(path.sep).join('/'), width: size.width, height: size.height, objects });
+  }
+  if (signal?.aborted) throw new Error('CANCELLED');
+  if (!rawImages.length && !warnings.noSize && !warnings.badLabelFile) throw new Error('CONVERT_INVALID');
+  const categories = [...labels].sort(compareCodePoints);
+  const classOf = new Map(categories.map((c, i) => [c, i]));
+  const images = rawImages.map(({ file, width, height, objects }) => ({
+    file,
+    width,
+    height,
+    objects: objects.map(({ label, bbox, polygon, obb }) => ({
+      category: /** @type {number} */ (classOf.get(label)),
+      bbox,
+      ...(polygon ? { polygon } : {}),
+      ...(obb ? { obb } : {}),
+    })),
+  }));
   return { categories, images, warnings };
 }

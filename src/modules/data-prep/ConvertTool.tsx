@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { bridge, type ConvertResult, type ConvertSource, type ConvertWarnings } from '../../bridge.ts';
+import { bridge, type ConvertFrom, type ConvertResult, type ConvertSource, type ConvertTarget, type ConvertWarnings } from '../../bridge.ts';
 import { fill, moduleKey, type Key, type Translate } from '../../i18n/index.ts';
 import type { ScreenProps } from '../../screens.ts';
 
@@ -11,13 +11,14 @@ const errorKey = (err: unknown) =>
 const WARNINGS = [
   'missingImage', 'unknownClass', 'badBox', 'badPolygon', 'crowd', 'rle', 'keypoints', 'multiPolygon', 'noSize', 'noLabels',
   'duplicateName', 'badName', 'boxPolygon',
+  'points', 'otherShape', 'imageFlags', 'badLabelFile', 'polygonAsBox', 'obbClipped',
 ] as const;
-// Format names are proper names and stay the same in every language.
-const DIRECTIONS = { coco: 'COCO → YOLO', yolo: 'YOLO → COCO' } as const;
+const TARGETS: readonly ConvertTarget[] = ['yolo', 'yolo-obb', 'coco'];
 
 // Tool state lives outside the component, like the other data-prep tools.
 type State = {
-  from: 'coco' | 'yolo';
+  from: ConvertFrom;
+  target: ConvertTarget;
   source: ConvertSource | null;
   polygons: boolean;
   busy: boolean;
@@ -26,7 +27,7 @@ type State = {
   result: ConvertResult | null;
   error: Key | null;
 };
-let state: State = { from: 'coco', source: null, polygons: false, busy: false, progress: null, cancelled: false, result: null, error: null };
+let state: State = { from: 'coco', target: 'yolo', source: null, polygons: false, busy: false, progress: null, cancelled: false, result: null, error: null };
 const listeners = new Set<() => void>();
 const set = (patch: Partial<State>) => {
   state = { ...state, ...patch };
@@ -38,6 +39,8 @@ const subscribe = (listener: () => void) => {
 };
 
 bridge.onConvertProgress((progress) => set({ progress }));
+
+const effectiveTarget = (s: State): ConvertTarget => (s.from === 'coco' ? 'yolo' : s.from === 'yolo' ? 'coco' : s.target);
 
 async function run(task: () => Promise<Partial<State> | void>) {
   set({ busy: true, error: null, cancelled: false, progress: null });
@@ -68,7 +71,8 @@ const pickOutput = () =>
 const convert = () =>
   run(async () => {
     set({ result: null });
-    return { result: await bridge.runConvert({ polygons: state.polygons }) };
+    const target = effectiveTarget(state);
+    return { result: await bridge.runConvert({ polygons: target === 'yolo-obb' ? false : state.polygons, target }) };
   });
 
 // Everything a reader or writer skipped or simplified, so nothing is lost silently.
@@ -89,11 +93,12 @@ function WarningList({ warnings, t, num }: { warnings: ConvertWarnings; t: Trans
   );
 }
 
-// Data prep: convert labels between COCO JSON and YOLO (Ultralytics layout), boxes and optionally polygons.
+// Data prep: convert labels between COCO JSON, YOLO (Ultralytics layout) and LabelMe (2D editor), including YOLO-OBB.
 export default function ConvertTool({ t, lang }: ScreenProps) {
   const s = useSyncExternalStore(subscribe, () => state);
   const num = new Intl.NumberFormat(lang).format;
   const { source } = s;
+  const target = effectiveTarget(s);
 
   return (
     <section className="tool" id="convert-tool" aria-labelledby="convert-title">
@@ -103,20 +108,52 @@ export default function ConvertTool({ t, lang }: ScreenProps) {
         <select
           id="convert-direction"
           value={s.from}
-          onChange={(e) => set({ from: e.target.value as State['from'], source: null, result: null, error: null, cancelled: false })}
+          onChange={(e) => {
+            const from = e.target.value as ConvertFrom;
+            set({
+              from,
+              target: from === 'coco' ? 'yolo' : from === 'yolo' ? 'coco' : 'yolo',
+              source: null,
+              result: null,
+              error: null,
+              cancelled: false,
+            });
+          }}
           disabled={s.busy}
         >
-          {Object.entries(DIRECTIONS).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
+          <option value="coco">COCO → YOLO</option>
+          <option value="yolo">YOLO → COCO</option>
+          <option value="labelme">{t('screen.data-prep.convert.fromLabelme')}</option>
         </select>
       </div>
+      {s.from === 'labelme' && (
+        <div className="field">
+          <label htmlFor="convert-target">{t('screen.data-prep.convert.target')}</label>
+          <select
+            id="convert-target"
+            value={s.target}
+            onChange={(e) => set({ target: e.target.value as ConvertTarget, result: null, error: null, cancelled: false })}
+            disabled={s.busy}
+          >
+            {TARGETS.map((value) => (
+              <option key={value} value={value}>
+                {t(`screen.data-prep.convert.target.${value}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       {s.from === 'yolo' && <p className="hint">{t('screen.data-prep.convert.yoloLayout')}</p>}
+      {s.from === 'labelme' && <p className="hint">{t('screen.data-prep.convert.labelmeLayout')}</p>}
       <div className="actions">
         <button type="button" onClick={() => pickSource(t('screen.data-prep.convert.jsonFiles'))} disabled={s.busy}>
-          {t(s.from === 'coco' ? 'screen.data-prep.convert.pickCoco' : 'screen.data-prep.convert.pickYolo')}
+          {t(
+            s.from === 'coco'
+              ? 'screen.data-prep.convert.pickCoco'
+              : s.from === 'yolo'
+                ? 'screen.data-prep.convert.pickYolo'
+                : 'screen.data-prep.convert.pickLabelme',
+          )}
         </button>
       </div>
 
@@ -142,23 +179,29 @@ export default function ConvertTool({ t, lang }: ScreenProps) {
               <dd>{num(source.polygons)}</dd>
             </div>
             <div>
+              <dt>{t('screen.data-prep.convert.obbObjects')}</dt>
+              <dd>{num(source.obb)}</dd>
+            </div>
+            <div>
               <dt>{t('screen.data-prep.convert.categories')}</dt>
               <dd>{num(source.categories)}</dd>
             </div>
           </dl>
           <WarningList warnings={source.warnings} t={t} num={num} />
 
-          <div className="field">
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={s.polygons}
-                onChange={(e) => set({ polygons: e.target.checked })}
-                disabled={s.busy || source.polygons === 0}
-              />
-              {t('screen.data-prep.convert.polygons')}
-            </label>
-          </div>
+          {target !== 'yolo-obb' && (
+            <div className="field">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={s.polygons}
+                  onChange={(e) => set({ polygons: e.target.checked })}
+                  disabled={s.busy || source.polygons === 0}
+                />
+                {t('screen.data-prep.convert.polygons')}
+              </label>
+            </div>
+          )}
           <div className="field">
             <span id="convert-output-label">{t('screen.data-prep.output')}</span>
             <bdi id="convert-output-path" className="path" dir="ltr">
@@ -168,7 +211,7 @@ export default function ConvertTool({ t, lang }: ScreenProps) {
               {t('screen.data-prep.changeOutput')}
             </button>
           </div>
-          <p className="hint">{t(s.from === 'coco' ? 'screen.data-prep.convert.toYoloHint' : 'screen.data-prep.convert.toCocoHint')}</p>
+          <p className="hint">{t(target === 'coco' ? 'screen.data-prep.convert.toCocoHint' : 'screen.data-prep.convert.toYoloHint')}</p>
           <div className="actions">
             <button type="button" className="primary" onClick={(e) => e.detail > 1 || convert()} disabled={s.busy}>
               {t('screen.data-prep.convert.run')}

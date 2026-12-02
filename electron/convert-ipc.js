@@ -1,15 +1,15 @@
-// IPC for the data-prep format tool. The source (a COCO JSON file or a YOLO folder) and the output folder are picked
-// in native dialogs and kept here; the page only chooses the direction and whether polygons are converted, and can
-// stop a long read or write (progress goes back on 'convert:progress'). Reading and writing run in a worker thread
-// (convert-worker.js, driven through convert-client.js) that also keeps the dataset, so even a large COCO file never
-// holds this process or the window.
+// IPC for the data-prep format tool. The source (a COCO JSON file, YOLO folder or LabelMe folder) and the output folder
+// are picked in native dialogs and kept here; the page only chooses source/target format and whether polygons are
+// converted, and can stop a long read or write (progress goes back on 'convert:progress'). Reading and writing run in a
+// worker thread (convert-worker.js, driven through convert-client.js) that also keeps the dataset, so even a large COCO
+// file never holds this process or the window.
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { convertClient } from './convert-client.js';
 import { createUniqueDir } from './frames.js';
 
-/** @type {{ from: 'coco' | 'yolo', path: string } | null} */
+/** @type {{ from: 'coco' | 'yolo' | 'labelme', path: string } | null} */
 let source = null; // the dataset itself lives in the worker
 let outputParent = '';
 let lastOutput = '';
@@ -37,7 +37,7 @@ export function registerConvertHandlers() {
     const { from, filterName } = options ?? {};
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || busy) return null;
-    if (from !== 'coco' && from !== 'yolo') throw new Error('CONVERT_FAILED');
+    if (from !== 'coco' && from !== 'yolo' && from !== 'labelme') throw new Error('CONVERT_FAILED');
     busy = true; // already while the dialog is open, so a second pick, an output change or a run cannot start
     job = new AbortController();
     const { signal } = job;
@@ -87,16 +87,22 @@ export function registerConvertHandlers() {
   });
 
   ipcMain.handle('convert:run', async (event, options) => {
-    const { polygons } = options ?? {};
+    const { polygons, target } = options ?? {};
     if (busy || typeof polygons !== 'boolean') throw new Error('CONVERT_FAILED');
     if (!source) throw new Error('SOURCE_LOST'); // never picked, or the worker died and took the dataset
+    const allowed =
+      source.from === 'coco'
+        ? target === 'yolo'
+        : source.from === 'yolo'
+          ? target === 'coco'
+          : target === 'yolo' || target === 'yolo-obb' || target === 'coco';
+    if (!allowed) throw new Error('CONVERT_FAILED');
     busy = true;
     job = new AbortController();
     const { signal } = job;
-    const target = source.from === 'coco' ? 'yolo' : 'coco';
     let outDir = '';
     try {
-      const baseName = source.from === 'yolo' ? path.basename(source.path) : path.parse(source.path).name;
+      const baseName = source.from === 'coco' ? path.parse(source.path).name : path.basename(source.path);
       outDir = await createUniqueDir(path.join(outputParent, `${baseName}_${target}`));
       if (signal.aborted) throw new Error('CANCELLED');
       const onProgress = progressTo(event.sender);

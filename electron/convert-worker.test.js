@@ -197,3 +197,47 @@ test('read returns per-class counts and write with classMap maps without mutatin
     await worker.terminate();
   }
 });
+
+test('worker reads LabelMe folders with obb count and writes YOLO-OBB', async () => {
+  const { worker, ask } = start();
+  try {
+    const dir = path.join(root, 'lm');
+    mkdirSync(dir, { recursive: true });
+    const head = Buffer.alloc(24);
+    head.writeUInt32BE(0x89504e47, 0);
+    head.writeUInt32BE(0x0d0a1a0a, 4);
+    head.writeUInt32BE(13, 8);
+    head.write('IHDR', 12, 'latin1');
+    head.writeUInt32BE(100, 16);
+    head.writeUInt32BE(80, 20);
+    writeFileSync(path.join(dir, 'a.png'), head);
+    writeFileSync(
+      path.join(dir, 'a.json'),
+      JSON.stringify({
+        imageWidth: 100,
+        imageHeight: 80,
+        flags: {},
+        shapes: [
+          { label: 'box', shape_type: 'rotation', points: [[30, 20], [42, 36], [34, 42], [22, 26]] },
+          { label: 'plain', shape_type: 'rectangle', points: [[10, 20], [50, 60]] },
+        ],
+      }),
+    );
+    const read = await ask({ type: 'read', from: 'labelme', file: dir });
+    assert.equal(read.type, 'done');
+    assert.deepEqual([read.value.images, read.value.objects, read.value.polygons, read.value.obb, read.value.categories], [1, 2, 1, 1, 2]);
+    worker.postMessage({ type: 'keep' });
+
+    const out = path.join(root, 'lm-obb');
+    mkdirSync(out);
+    const written = await ask({ type: 'write', target: 'yolo-obb', outDir: out, polygons: true });
+    assert.equal(written.type, 'done');
+    assert.deepEqual([written.value.images, written.value.objects], [1, 2]);
+    assert.equal(
+      readFileSync(path.join(out, 'labels', 'a.txt'), 'utf8'),
+      '0 0.300000 0.250000 0.420000 0.450000 0.340000 0.525000 0.220000 0.325000\n1 0.100000 0.250000 0.500000 0.250000 0.500000 0.750000 0.100000 0.750000\n',
+    );
+  } finally {
+    await worker.terminate();
+  }
+});

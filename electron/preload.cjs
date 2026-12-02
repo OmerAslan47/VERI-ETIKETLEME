@@ -35,10 +35,10 @@ contextBridge.exposeInMainWorld('bridge', {
     return () => ipcRenderer.removeListener('audio:progress', listener);
   },
 
-  /** @param {{ from: 'coco' | 'yolo', filterName: string }} options */
+  /** @param {{ from: 'coco' | 'yolo' | 'labelme', filterName: string }} options */
   pickConvertSource: (options) => ipcRenderer.invoke('convert:pick', options),
   pickConvertOutputFolder: () => ipcRenderer.invoke('convert:pick-output'),
-  /** @param {{ polygons: boolean }} options */
+  /** @param {{ polygons: boolean, target: 'yolo' | 'yolo-obb' | 'coco' }} options */
   runConvert: (options) => ipcRenderer.invoke('convert:run', options),
   cancelConvert: () => ipcRenderer.invoke('convert:cancel'),
   openConvertOutputFolder: () => ipcRenderer.invoke('convert:open-output'),

@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, trun
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { imageSize, parseNames, readClassNames, readCoco, readYolo, writeCoco, writeYolo } from './convert.js';
+import { imageSize, parseNames, readClassNames, readCoco, readLabelme, readYolo, writeCoco, writeYolo } from './convert.js';
 import { createUniqueDir } from './frames.js';
 
 const installed = (() => {
@@ -89,7 +89,7 @@ test('readCoco maps category ids in id order and counts every skipped or degrade
   ]);
   assert.deepEqual(ds.warnings, {
     missingImage: 1, unknownClass: 1, badBox: 1, badPolygon: 0, crowd: 1, rle: 1, keypoints: 0, multiPolygon: 1, noSize: 1, noLabels: 0, duplicateName: 0,
-    badName: 0, boxPolygon: 0,
+    badName: 0, boxPolygon: 0, points: 0, otherShape: 0, imageFlags: 0, badLabelFile: 0, polygonAsBox: 0, obbClipped: 0,
   });
   writeFileSync(path.join(root, 'captions.json'), JSON.stringify({ images: [], annotations: [{ caption: 'x' }] }));
   await assert.rejects(readCoco(path.join(root, 'captions.json')), { message: 'CONVERT_INVALID' });
@@ -490,4 +490,160 @@ test('COCO → YOLO → COCO keeps boxes, polygons, classes and image sizes', { 
   assert.deepEqual([a.category_id, a.bbox, a.area, a.segmentation], [1, [16, 12, 32, 24], 768, [[16, 12, 48, 12, 48, 36, 16, 36]]]);
   const b = coco.annotations.filter((/** @type {{ image_id: number }} */ x) => x.image_id === 4).map((/** @type {{ category_id: number, bbox: number[] }} */ x) => [x.category_id, x.bbox]);
   assert.deepEqual(b, [[2, [0, 0, 40, 30]], [1, [60, 40, 20, 20]]]);
+});
+
+test('readLabelme reads 2D editor folders and exports to YOLO, YOLO polygons, YOLO-OBB and COCO', async () => {
+  const dir = path.join(root, 'labelme');
+  mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  /** @param {string} file @param {number} w @param {number} h */
+  const img = (file, w, h) => (installed ? makeImage(file, `${w}x${h}`) : pngHeader(file, w, h));
+  img(path.join(dir, 'a.png'), 100, 80);
+  img(path.join(dir, 'fallback.png'), 100, 80);
+  img(path.join(dir, 'sub', 'bg.png'), 50, 40);
+  img(path.join(dir, 'broken.png'), 40, 40);
+  img(path.join(dir, 'notobj.png'), 40, 40);
+  writeFileSync(path.join(dir, 'nosize.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+  writeFileSync(
+    path.join(dir, 'a.json'),
+    '\uFEFF' + JSON.stringify({
+      version: '0.1.0',
+      flags: { indoor: true, night: false },
+      imagePath: 'ignored/other.jpg',
+      imageWidth: 100,
+      imageHeight: 80,
+      shapes: [
+        { label: 'beta', shape_type: 'rectangle', points: [[10, 20], [50, 60]] },
+        { label: 'alpha', shape_type: 'rectangle', points: [[60, 10], [80, 10], [80, 30], [60, 30]] },
+        { label: 'alpha', shape_type: 'polygon', points: [[10, 10], [30, 10], [20, 30], [10, 10]] }, // closing point repeated
+        { label: 'Zebra', shape_type: 'rotation', points: [[30, 20], [42, 36], [34, 42], [22, 26]] },
+        { label: 'key', shape_type: 'point', points: [[5, 5]] },
+        { label: 'circ', shape_type: 'circle', points: [[10, 10], [20, 20]] },
+        { label: 'badrot', shape_type: 'rotation', points: [[0, 0], [10, 0], [15, 10], [0, 10]] }, // not a rectangle
+        { label: '   ', shape_type: 'rectangle', points: [[0, 0], [10, 10]] }, // blank label
+      ],
+    }),
+  );
+  // Size fallback (no imageWidth/imageHeight), no true flags, clipped rectangle, and rotated box sticking outside image
+  writeFileSync(
+    path.join(dir, 'fallback.json'),
+    JSON.stringify({
+      flags: { outdoor: false },
+      shapes: [
+        { label: 'beta', shape_type: 'rectangle', points: [[-10, 0], [30, 20]] },
+        { label: 'alpha', shape_type: 'rotation', points: [[-4, 12], [8, 28], [0, 34], [-12, 18]] },
+      ],
+    }),
+  );
+  writeFileSync(path.join(dir, 'broken.json'), '{bad json');
+  writeFileSync(path.join(dir, 'notobj.json'), '[1, 2, 3]');
+
+  const ds = await readLabelme(dir);
+  // Categories sorted by Unicode code point: 'Zebra' (0x5a) < 'alpha' (0x61) < 'beta' (0x62); skipped shapes excluded
+  assert.deepEqual(ds.categories, ['Zebra', 'alpha', 'beta']);
+  assert.deepEqual(ds.images.map((i) => [i.file, i.width, i.height]), [
+    ['a.png', 100, 80],
+    ['fallback.png', 100, 80],
+    ['sub/bg.png', 50, 40],
+  ]);
+  assert.deepEqual(ds.images[0].objects, [
+    { category: 2, bbox: [10, 20, 40, 40] },
+    { category: 1, bbox: [60, 10, 20, 20] },
+    { category: 1, bbox: [10, 10, 20, 20], polygon: [10, 10, 30, 10, 20, 30] },
+    { category: 0, bbox: [22, 20, 20, 22], polygon: [30, 20, 42, 36, 34, 42, 22, 26], obb: [30, 20, 42, 36, 34, 42, 22, 26] },
+  ]);
+  assert.deepEqual(ds.images[1].objects, [
+    { category: 2, bbox: [0, 0, 30, 20] },
+    { category: 1, bbox: [0, 12, 8, 22], polygon: [-4, 12, 8, 28, 0, 34, -12, 18], obb: [-4, 12, 8, 28, 0, 34, -12, 18] },
+  ]);
+  assert.deepEqual(ds.images[2].objects, []); // no JSON -> background
+  assert.deepEqual(ds.warnings, {
+    missingImage: 0, unknownClass: 0, badBox: 0, badPolygon: 0, crowd: 0, rle: 0, keypoints: 0, multiPolygon: 0,
+    noSize: 1, noLabels: 0, duplicateName: 0, badName: 0, boxPolygon: 0,
+    points: 1, otherShape: 3, imageFlags: 1, badLabelFile: 2, polygonAsBox: 0, obbClipped: 0,
+  });
+
+  // 1) LabelMe -> YOLO (boxes)
+  const yoloBoxes = await createUniqueDir(path.join(root, 'lm-yolo'));
+  const resBoxes = await writeYolo(ds, yoloBoxes, { polygons: false });
+  assert.deepEqual([resBoxes.images, resBoxes.objects], [3, 6]);
+  assert.equal(Object.values(resBoxes.warnings).reduce((a, b) => a + b, 0), 0);
+  assert.deepEqual(readdirSync(path.join(yoloBoxes, 'labels')).sort(), ['a.txt', 'fallback.txt', 'sub']); // broken/notobj/nosize skipped
+  assert.equal(readFileSync(path.join(yoloBoxes, 'labels', 'sub', 'bg.txt'), 'utf8'), '');
+  assert.equal(
+    readFileSync(path.join(yoloBoxes, 'labels', 'a.txt'), 'utf8'),
+    [
+      '2 0.300000 0.500000 0.400000 0.500000',
+      '1 0.700000 0.250000 0.200000 0.250000',
+      '1 0.200000 0.250000 0.200000 0.250000',
+      '0 0.320000 0.387500 0.200000 0.275000',
+    ].join('\n') + '\n',
+  );
+  assert.deepEqual(parseNames(readFileSync(path.join(yoloBoxes, 'data.yaml'), 'utf8')), ['Zebra', 'alpha', 'beta']);
+
+  // 2) LabelMe -> YOLO with polygons
+  const yoloPolys = await createUniqueDir(path.join(root, 'lm-yolo-poly'));
+  const resPolys = await writeYolo(ds, yoloPolys, { polygons: true });
+  assert.deepEqual([resPolys.images, resPolys.objects, resPolys.warnings.boxPolygon], [3, 6, 3]);
+  assert.equal(
+    readFileSync(path.join(yoloPolys, 'labels', 'a.txt'), 'utf8'),
+    [
+      '2 0.100000 0.250000 0.500000 0.250000 0.500000 0.750000 0.100000 0.750000',
+      '1 0.600000 0.125000 0.800000 0.125000 0.800000 0.375000 0.600000 0.375000',
+      '1 0.100000 0.125000 0.300000 0.125000 0.200000 0.375000',
+      '0 0.300000 0.250000 0.420000 0.450000 0.340000 0.525000 0.220000 0.325000',
+    ].join('\n') + '\n',
+  );
+
+  // 3) LabelMe -> YOLO-OBB (polygons option ignored; rotated box, rectangle 4 corners, polygon as box + warning, clamping + warning)
+  const yoloObb = await createUniqueDir(path.join(root, 'lm-yolo-obb'));
+  const resObb = await writeYolo(ds, yoloObb, { polygons: true, obb: true });
+  assert.deepEqual([resObb.images, resObb.objects], [3, 6]);
+  assert.deepEqual([resObb.warnings.polygonAsBox, resObb.warnings.obbClipped, resObb.warnings.boxPolygon], [1, 1, 0]);
+  assert.equal(
+    readFileSync(path.join(yoloObb, 'labels', 'a.txt'), 'utf8'),
+    [
+      '2 0.100000 0.250000 0.500000 0.250000 0.500000 0.750000 0.100000 0.750000',
+      '1 0.600000 0.125000 0.800000 0.125000 0.800000 0.375000 0.600000 0.375000',
+      '1 0.100000 0.125000 0.300000 0.125000 0.300000 0.375000 0.100000 0.375000',
+      '0 0.300000 0.250000 0.420000 0.450000 0.340000 0.525000 0.220000 0.325000',
+    ].join('\n') + '\n',
+  );
+  assert.equal(
+    readFileSync(path.join(yoloObb, 'labels', 'fallback.txt'), 'utf8'),
+    [
+      '2 0.000000 0.000000 0.300000 0.000000 0.300000 0.250000 0.000000 0.250000',
+      '1 0.000000 0.150000 0.080000 0.350000 0.000000 0.425000 0.000000 0.225000',
+    ].join('\n') + '\n',
+  );
+  assert.equal(readFileSync(path.join(yoloObb, 'labels', 'sub', 'bg.txt'), 'utf8'), '');
+  assert.deepEqual(parseNames(readFileSync(path.join(yoloObb, 'data.yaml'), 'utf8')), ['Zebra', 'alpha', 'beta']);
+
+  // 4) LabelMe -> COCO
+  const cocoOut = await createUniqueDir(path.join(root, 'lm-coco'));
+  const resCoco = await writeCoco(ds, cocoOut, { polygons: true });
+  assert.deepEqual([resCoco.images, resCoco.objects], [3, 6]);
+  const coco = JSON.parse(readFileSync(path.join(cocoOut, 'annotations.json'), 'utf8'));
+  assert.deepEqual(coco.categories.map((/** @type {{ id: number, name: string }} */ c) => [c.id, c.name]), [[1, 'Zebra'], [2, 'alpha'], [3, 'beta']]);
+  assert.deepEqual(coco.images.map((/** @type {{ file_name: string }} */ im) => im.file_name), ['a.png', 'fallback.png', 'sub/bg.png']);
+  const rotAnn = coco.annotations.find((/** @type {{ category_id: number }} */ a) => a.category_id === 1);
+  assert.deepEqual(rotAnn.bbox, [22, 20, 20, 22]);
+  assert.deepEqual(rotAnn.segmentation, [[30, 20, 42, 36, 34, 42, 22, 26]]);
+  const back = await readCoco(path.join(cocoOut, 'annotations.json'));
+  assert.equal(Object.values(back.warnings).reduce((a, b) => a + b, 0), 0);
+});
+
+test('readLabelme reports progress, stops when cancelled, and rejects an empty folder', async () => {
+  const empty = path.join(root, 'lm-empty');
+  mkdirSync(empty);
+  await assert.rejects(readLabelme(empty), { message: 'CONVERT_INVALID' });
+  const many = path.join(root, 'lm-many');
+  for (let i = 0; i < 250; i++) pngHeader(path.join(many, `${i}.png`), 8, 8);
+  /** @type {number[][]} */
+  const seen = [];
+  const ds = await readLabelme(many, { onProgress: (done, total) => seen.push([done, total]) });
+  assert.equal(ds.images.length, 250);
+  assert.deepEqual(seen, [[0, 250], [100, 250], [200, 250]]);
+  const stop = new AbortController();
+  await assert.rejects(readLabelme(many, { signal: stop.signal, onProgress: (done) => done === 100 && stop.abort() }), { message: 'CANCELLED' });
 });

@@ -1,16 +1,16 @@
 // The conversions run in this worker thread, not in the Electron main process: one JSON.parse of a large COCO file,
 // or writing many label files, would otherwise hold the main process, and the window with it, until done. The dataset
 // stays here between a read and a write, so it is never copied to the main process. No Electron imports.
-// In:  { type: 'read', from: 'coco' | 'yolo', file }                        → 'done' with a summary (including classes)
+// In:  { type: 'read', from: 'coco' | 'yolo' | 'labelme', file }            → 'done' with a summary (including classes)
 //      { type: 'keep' } / { type: 'drop' }  the main process keeps or drops the read it was just answered: a stop sent
 //                                            during JSON.parse cannot reach this thread in time, so the main process,
 //                                            which saw the stop, decides
-//      { type: 'write', target: 'yolo' | 'coco', outDir, polygons, classMap? } → 'done' with writer result (+ mapping)
+//      { type: 'write', target: 'yolo' | 'yolo-obb' | 'coco', outDir, polygons, classMap? } → 'done' with writer result (+ mapping)
 //      { type: 'cancel' }                                                     stops a running job between images
 // Out: { type: 'progress', done, total }, { type: 'done', value }, { type: 'error', message } (an error code)
 import { parentPort } from 'node:worker_threads';
 import { applyClassMap } from './class-map.js';
-import { readCoco, readYolo, writeCoco, writeYolo } from './convert.js';
+import { readCoco, readLabelme, readYolo, writeCoco, writeYolo } from './convert.js';
 
 const port = parentPort;
 if (!port) throw new Error('convert-worker.js runs as a worker thread');
@@ -39,7 +39,16 @@ port.on('message', async (/** @type {any} */ message) => {
     let value;
     if (message?.type === 'read') {
       candidate = null; // a read that was never kept or dropped cannot come back later
-      const read = message.from === 'coco' ? await readCoco(message.file) : await readYolo(message.file, { onProgress, signal });
+      const read =
+        message.from === 'coco'
+          ? await readCoco(message.file)
+          : message.from === 'yolo'
+            ? await readYolo(message.file, { onProgress, signal })
+            : message.from === 'labelme'
+              ? await readLabelme(message.file, { onProgress, signal })
+              : (() => {
+                  throw new Error('CONVERT_FAILED');
+                })();
       if (signal.aborted) throw new Error('CANCELLED');
       candidate = read;
       const counts = new Array(read.categories.length).fill(0);
@@ -50,15 +59,23 @@ port.on('message', async (/** @type {any} */ message) => {
         images: read.images.length,
         objects: read.images.reduce((n, im) => n + im.objects.length, 0),
         polygons: read.images.reduce((n, im) => n + im.objects.filter((o) => o.polygon).length, 0),
+        obb: read.images.reduce((n, im) => n + im.objects.filter((o) => o.obb).length, 0),
         categories: read.categories.length,
         classes: read.categories.map((name, i) => ({ name, objects: counts[i] })),
         warnings: read.warnings,
       };
     } else if (message?.type === 'write' && dataset) {
-      const options = { polygons: message.polygons === true, onProgress, signal };
+      const options = { polygons: message.polygons === true, obb: message.target === 'yolo-obb', onProgress, signal };
       const mapped = message.classMap !== undefined ? applyClassMap(dataset, message.classMap) : null;
       const out = mapped ? mapped.dataset : dataset;
-      const written = message.target === 'yolo' ? await writeYolo(out, message.outDir, options) : await writeCoco(out, message.outDir, options);
+      const written =
+        message.target === 'yolo' || message.target === 'yolo-obb'
+          ? await writeYolo(out, message.outDir, options)
+          : message.target === 'coco'
+            ? await writeCoco(out, message.outDir, options)
+            : (() => {
+                throw new Error('CONVERT_FAILED');
+              })();
       if (signal.aborted) throw new Error('CANCELLED');
       value = mapped ? { ...written, mapping: mapped.report } : written;
     } else throw new Error('CONVERT_FAILED');
