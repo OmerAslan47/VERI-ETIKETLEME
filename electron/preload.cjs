@@ -115,6 +115,21 @@ contextBridge.exposeInMainWorld('bridge', {
   /** @param {number} folderId */
   createKeypointSchema: (folderId) => ipcRenderer.invoke('image2d:create-keypoint-schema', folderId),
 
+  // Semantic masks in the 2D image editor: shares the open folder; never sends file paths.
+  semantic: {
+    /** @param {number} folderId */
+    readSchema: (folderId) => ipcRenderer.invoke('semantic:read-schema', folderId),
+    /** @param {number} folderId @param {unknown} schema */
+    saveSchema: (folderId, schema) => ipcRenderer.invoke('semantic:save-schema', { folderId, schema }),
+    /** @param {number} folderId @param {number} index @param {number} width @param {number} height */
+    open: (folderId, index, width, height) => ipcRenderer.invoke('semantic:open', { folderId, index, width, height }),
+    /** @param {number} folderId @param {number} index @param {unknown} edit */
+    save: (folderId, index, edit) => ipcRenderer.invoke('semantic:save', { folderId, index, edit }),
+    /** @param {number} folderId */
+    export: (folderId) => ipcRenderer.invoke('semantic:export', folderId),
+    openOutput: () => ipcRenderer.invoke('semantic:open-output'),
+  },
+
   // Audio editor (module audio): the page sends a folder id and a file index, never a path.
   pickAudioFolder: () => ipcRenderer.invoke('audiolab:pick-folder'),
   /** @param {number} folderId @param {number} index */
@@ -138,4 +153,113 @@ contextBridge.exposeInMainWorld('bridge', {
   predictAudio: (folderId, index) => ipcRenderer.invoke('audiolab:predict', { folderId, index }),
   exportAudioLabels: () => ipcRenderer.invoke('audiolab:export'),
   openAudioExport: () => ipcRenderer.invoke('audiolab:open-output'),
+
+  // Text NER & relation editor (module text-multimodal, slot nlp): never passes file paths.
+  textlab: {
+    pickFolder: () => ipcRenderer.invoke('textlab:pick-folder'),
+    /** @param {number} folderId @param {number} index */
+    open: (folderId, index) => ipcRenderer.invoke('textlab:open', { folderId, index }),
+    /** @param {number} folderId @param {number} index @param {unknown} edit */
+    save: (folderId, index, edit) => ipcRenderer.invoke('textlab:save', { folderId, index, edit }),
+    /** @param {string} filterName */
+    pickScript: (filterName) => ipcRenderer.invoke('textlab:pick-script', filterName),
+    /** @param {string} filterName */
+    pickPython: (filterName) => ipcRenderer.invoke('textlab:pick-python', filterName),
+    /** @param {{ transport: 'http' | 'stdio', url?: string }} options */
+    connect: (options) => ipcRenderer.invoke('textlab:connect', options),
+    disconnect: () => ipcRenderer.invoke('textlab:disconnect'),
+    /** @param {number} folderId @param {number} index @param {{ labels?: string[], relationLabels?: string[] }} [options] */
+    predict: (folderId, index, options) => ipcRenderer.invoke('textlab:predict', { folderId, index, ...options }),
+    /** @param {number} folderId @param {string[]} [formats] */
+    export: (folderId, formats) => ipcRenderer.invoke('textlab:export', { folderId, formats }),
+    openOutput: () => ipcRenderer.invoke('textlab:open-output'),
+  },
+
+  // Time-series & sensor editor (module text-multimodal, slot time-series): never passes file paths.
+  tslab: {
+    pickFolder: () => ipcRenderer.invoke('tslab:pick-folder'),
+    /** @param {number} folderId @param {number} index @param {{ timeColumn?: string }} [options] */
+    open: (folderId, index, options) => ipcRenderer.invoke('tslab:open', { folderId, index, options }),
+    /** @param {number} folderId @param {number} index @param {{ start: number, end: number, widthPx: number, channels: string[] }} query */
+    window: (folderId, index, query) => ipcRenderer.invoke('tslab:window', { folderId, index, ...query }),
+    /** @param {number} folderId @param {number} index @param {unknown} edit */
+    save: (folderId, index, edit) => ipcRenderer.invoke('tslab:save', { folderId, index, edit }),
+    /** @param {number} folderId */
+    export: (folderId) => ipcRenderer.invoke('tslab:export', { folderId }),
+    openOutput: () => ipcRenderer.invoke('tslab:open-output'),
+    /** @param {string} filterName */
+    pickScript: (filterName) => ipcRenderer.invoke('tslab:hook-pick-script', filterName),
+    /** @param {string} filterName */
+    pickPython: (filterName) => ipcRenderer.invoke('tslab:hook-pick-python', filterName),
+    /** @param {{ transport: 'http' | 'stdio', url?: string }} options */
+    connect: (options) => ipcRenderer.invoke('tslab:hook-connect', options),
+    disconnect: () => ipcRenderer.invoke('tslab:hook-disconnect'),
+    /** @param {number} folderId @param {number} index */
+    predict: (folderId, index) => ipcRenderer.invoke('tslab:hook-predict', { folderId, index }),
+    cancel: () => ipcRenderer.invoke('tslab:cancel'),
+    /** @param {(progress: { kind: 'open' | 'export', done: number, total: number }) => void} callback */
+    onProgress: (callback) => {
+      /** @param {unknown} _event @param {{ kind: 'open' | 'export', done: number, total: number }} progress */
+      const listener = (_event, progress) => callback(progress);
+      ipcRenderer.on('tslab:progress', listener);
+      return () => ipcRenderer.removeListener('tslab:progress', listener);
+    },
+  },
+
+  // VLM & agent data editor (module text-multimodal, slot vlm-agent): never passes file paths.
+  vlm: {
+    /** @param {{ mode: 'image-chat' | 'trajectory' }} options */
+    pickFolder: (options) => ipcRenderer.invoke('vlm:pick-folder', options),
+    /** @param {number} folderId @param {number} index */
+    openImage: (folderId, index) => ipcRenderer.invoke('vlm:open-image', { folderId, index }),
+    /** @param {number} folderId @param {number} index @param {unknown} edit */
+    saveImage: (folderId, index, edit) => ipcRenderer.invoke('vlm:save-image', { folderId, index, edit }),
+    /** @param {number} folderId @param {number} index */
+    openTrajectory: (folderId, index) => ipcRenderer.invoke('vlm:open-trajectory', { folderId, index }),
+    /** @param {number} folderId @param {number} index @param {number} stepIndex */
+    openStepImage: (folderId, index, stepIndex) => ipcRenderer.invoke('vlm:open-step-image', { folderId, index, stepIndex }),
+    /** @param {number} folderId @param {number} index @param {unknown} edit */
+    saveTrajectory: (folderId, index, edit) => ipcRenderer.invoke('vlm:save-trajectory', { folderId, index, edit }),
+    /** @param {string} filterName */
+    pickScript: (filterName) => ipcRenderer.invoke('vlm:pick-script', filterName),
+    /** @param {string} filterName */
+    pickPython: (filterName) => ipcRenderer.invoke('vlm:pick-python', filterName),
+    /** @param {{ transport: 'http' | 'stdio', url?: string }} options */
+    connect: (options) => ipcRenderer.invoke('vlm:connect', options),
+    disconnect: () => ipcRenderer.invoke('vlm:disconnect'),
+    /** @param {number} folderId @param {number} index @param {{ stepIndex?: number, task?: string, prompt?: string, width?: number, height?: number }} [options] */
+    predict: (folderId, index, options) => ipcRenderer.invoke('vlm:predict', { folderId, index, ...options }),
+    /** @param {number} folderId @param {{ formats?: string[], options?: { embedImages?: boolean } }} [params] */
+    export: (folderId, params) => ipcRenderer.invoke('vlm:export', { folderId, ...params }),
+    openOutput: () => ipcRenderer.invoke('vlm:open-output'),
+  },
+
+  // Preference / RLHF data editor (module text-multimodal, slot preference): never passes file paths.
+  pref: {
+    /** @param {{ filterName?: string }} [options] */
+    pickDataset: (options) => ipcRenderer.invoke('pref:pick-dataset', options),
+    /** @param {number} sessionId @param {string} [filterName] */
+    pickRubric: (sessionId, filterName) => ipcRenderer.invoke('pref:pick-rubric', { sessionId, filterName }),
+    /** @param {number} sessionId @param {number} index */
+    openItem: (sessionId, index) => ipcRenderer.invoke('pref:open-item', { sessionId, index }),
+    /** @param {number} sessionId @param {number} index @param {string} itemId @param {string | null} stamp @param {unknown} patch */
+    save: (sessionId, index, itemId, stamp, patch) =>
+      ipcRenderer.invoke('pref:save', { sessionId, index, itemId, stamp, patch }),
+    /** @param {number} sessionId */
+    reload: (sessionId) => ipcRenderer.invoke('pref:reload', { sessionId }),
+    /** @param {number} sessionId @param {string[]} [formats] */
+    export: (sessionId, formats) => ipcRenderer.invoke('pref:export', { sessionId, formats }),
+    openOutput: () => ipcRenderer.invoke('pref:open-output'),
+    /** @param {string} url */
+    openExternal: (url) => ipcRenderer.invoke('pref:open-external', { url }),
+    /** @param {string} [filterName] */
+    pickScript: (filterName) => ipcRenderer.invoke('pref:hook-pick-script', filterName),
+    /** @param {string} [filterName] */
+    pickPython: (filterName) => ipcRenderer.invoke('pref:hook-pick-python', filterName),
+    /** @param {{ transport: 'http' | 'stdio', url?: string }} options */
+    connect: (options) => ipcRenderer.invoke('pref:hook-connect', options),
+    disconnect: () => ipcRenderer.invoke('pref:hook-disconnect'),
+    /** @param {number} sessionId @param {number} index */
+    predict: (sessionId, index) => ipcRenderer.invoke('pref:hook-predict', { sessionId, index }),
+  },
 });

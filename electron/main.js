@@ -10,7 +10,12 @@ import { registerConvertHandlers } from './convert-ipc.js';
 import { registerFrameHandlers } from './frames-ipc.js';
 import { registerImage2dHandlers } from './image2d-ipc.js';
 import { registerPointCloudHandlers } from './pointcloud-ipc.js';
+import { registerPreferenceHandlers } from './preference-ipc.js';
 import { registerPrelabelHandlers } from './prelabel-ipc.js';
+import { registerSemanticHandlers } from './semantic-ipc.js';
+import { registerTextLabelHandlers } from './text-labels-ipc.js';
+import { registerTimeSeriesHandlers } from './timeseries-ipc.js';
+import { registerVlmAgentHandlers } from './vlm-agent-ipc.js';
 
 const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
 registerMediaScheme(); // before ready: the audio editor streams sound through veri-media:
@@ -44,7 +49,12 @@ app.whenReady().then(() => {
   registerClassMapHandlers();
   registerPrelabelHandlers();
   registerImage2dHandlers();
+  registerSemanticHandlers();
   registerAudioLabelHandlers();
+  registerTextLabelHandlers();
+  registerTimeSeriesHandlers();
+  registerVlmAgentHandlers();
+  registerPreferenceHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

@@ -246,7 +246,7 @@ export async function listImages(root, rel = '', found = [], signal) {
   for (const entry of await readdir(path.join(root, rel), { withFileTypes: true })) {
     const child = path.join(rel, entry.name);
     if (entry.isDirectory()) await listImages(root, child, found, signal); // one shared list: spreading 100k+ names overflows the stack
-    else if (IMAGE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) found.push(child);
+    else if (!entry.name.toLowerCase().endsWith('.mask.png') && IMAGE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) found.push(child);
   }
   return found;
 }

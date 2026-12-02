@@ -10,6 +10,10 @@ const PATHS = {
   rotation: 'M9 4l11.5 6.6-4.6 8L4.4 12z',
   point: 'M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM12 3v6M12 15v6M3 12h6M15 12h6',
   select: 'M6 3l12 9-5.5 1L10 19z',
+  brush: 'M18.5 3.5l2 2L11 15l-3 1 1-3 9.5-9.5zM8 16c-2 0-3.5 1.3-4 3 1.8.5 4.2.5 5.5-.8.8-.8 1-2-.2-2.2',
+  eraser: 'M15.5 5.5l4 4-8.5 8.5H6.5l-3-3 12-9.5zM9.5 11.5l4 4M11 18h9',
+  fill: 'M19 11l-8-8-8.5 8.5 8 8L19 11zM5 11h12M19 15s2 2.2 2 3.5a2 2 0 1 1-4 0c0-1.3 2-3.5 2-3.5z',
+  maskPolygon: 'M12 3l8 6-3 11H7L4 9zM8 10l8 0M7 14l10 0',
   editLabel: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   duplicate: 'M9 9h11v11H9zM15 9V4H4v11h5',
   delete: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
@@ -21,6 +25,12 @@ const PATHS = {
   fitWidth: 'M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4',
   original: 'M6 8l2-2v12M16 8l2-2v12M12 10v.01M12 14v.01',
   texts: 'M3 4h8l10 10-7 7L4 11zM7.5 7.5v.01',
+  brushSize: 'M6 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM16 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z',
+  opacity: 'M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM12 4v16M12 8h5M12 12h7M12 16h5',
+  brushCircle: 'M12 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12z',
+  brushSquare: 'M6 6h12v12H6z',
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z',
+  eyeOff: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM3 3l18 18',
 } as const;
 
 export type IconName = keyof typeof PATHS;

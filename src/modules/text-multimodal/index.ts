@@ -1,6 +1,6 @@
 import type { ModuleManifest } from '../types.ts';
 
-// TODO: İleride eklenecek: metin, çok kipli (VLM) ve diğer etiketleme türlerinin ekranı ve slot araçları.
+// Hazır: nlp (NER span + yönlü ilişki editörü, 1. aşama), vlm-agent (VLM ve ajan verisi editörü, 1. aşama), time-series (zaman serisi ve sensör etiketleme, 1. aşama), preference (tercih ve RLHF/DPO karşılaştırma editörü, 1. aşama).
 export default {
   id: 'text-multimodal',
   category: 'labeling',

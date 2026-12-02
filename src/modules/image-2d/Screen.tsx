@@ -7,9 +7,10 @@ import Canvas, { labelColor, viewCommand, zoomStore } from './Canvas.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import LabelDialog from './LabelDialog.tsx';
 import manifest from './index.ts';
+import { IGNORE_ID, MAX_BRUSH_RADIUS, MIN_BRUSH_RADIUS, nextSemanticColor } from './mask.ts';
 import * as store from './store.ts';
 
-const KEYS = ['tools', 'polygon', 'rotation', 'keypoint', 'edit', 'labels', 'classes', 'view', 'nav', 'clipboard'] as const;
+const KEYS = ['tools', 'polygon', 'rotation', 'keypoint', 'semantic', 'edit', 'labels', 'classes', 'view', 'nav', 'clipboard'] as const;
 const ROW = 32; // px, one row of the image list
 
 type ToolProps = { icon: IconName; label: string; keys?: string; onClick: () => void; disabled?: boolean; pressed?: boolean };
@@ -86,11 +87,12 @@ function FileList({ folder, index, query, t }: { folder: ImageFolder; index: num
           const row = first + k;
           const i = rows ? rows[row] : row;
           const image = folder.images[i];
+          const done = image.labeled || image.masked;
           return (
             <li key={i} style={{ top: row * ROW, height: ROW }}>
               <button type="button" className="editor-item" aria-current={i === index ? 'true' : undefined} onClick={() => void store.openAt(i)} title={image.name}>
-                <span className={image.labeled ? 'editor-mark on' : 'editor-mark'} title={image.labeled ? t('screen.image-2d.labeled') : undefined}>
-                  {image.labeled ? '✓' : ''}
+                <span className={done ? 'editor-mark on' : 'editor-mark'} title={done ? t('screen.image-2d.labeled') : undefined}>
+                  {done ? '✓' : ''}
                 </span>
                 <bdi dir="ltr" className="editor-name">
                   {image.name}
@@ -110,11 +112,18 @@ export default function Screen({ t, lang }: ScreenProps) {
   const s = useSyncExternalStore(store.subscribe, store.getState);
   const [newLabel, setNewLabel] = useState('');
   const [newClass, setNewClass] = useState('');
+  const [newSemName, setNewSemName] = useState('');
+  const [newSemColor, setNewSemColor] = useState('');
   const [query, setQuery] = useState('');
   const num = new Intl.NumberFormat(lang).format;
   const image = s.folder?.images[s.index];
   const canDraw = !!s.bitmap && !s.readOnly;
+  const canMask = !!s.bitmap && !s.maskReadOnly && !!s.mask;
   const canEdit = canDraw && s.selected !== null;
+  const maskTool = store.isMaskTool(s.tool);
+  const semClasses = s.semanticSchema?.classes ?? [];
+  const defaultSemColor = nextSemanticColor(semClasses);
+  const semColorValue = newSemColor || defaultSemColor;
   // Radios only when single-class mode is on and at most one class is on, so multi-class files show all true flags.
   const asRadio = s.singleClass && s.classes.filter((name) => store.isOn(s.flags, name)).length <= 1;
   const activeInst = store.activeInstance(s);
@@ -169,6 +178,31 @@ export default function Screen({ t, lang }: ScreenProps) {
             <strong>{t('screen.image-2d.readOnly')}:</strong> {t(s.readOnly)}
           </p>
         )}
+        {s.maskReadOnly && s.maskReadOnly !== s.error && s.maskReadOnly !== s.readOnly && (
+          <p className="hint">
+            <strong>{t('screen.image-2d.sem.readOnly')}:</strong> {t(s.maskReadOnly)}
+          </p>
+        )}
+        {s.maskExport.error && (
+          <p className="hint error" role="alert">
+            {t(s.maskExport.error)}
+          </p>
+        )}
+        {s.maskExport.result && (
+          <p className="hint" role="status">
+            {fill(t('screen.image-2d.sem.exportDone'), {
+              dir: s.maskExport.result.dir,
+              masks: num(s.maskExport.result.masks),
+              annotations: num(s.maskExport.result.annotations),
+            })}
+            {s.maskExport.result.skipped > 0 && ` · ${fill(t('screen.image-2d.sem.exportSkipped'), { count: num(s.maskExport.result.skipped) })}`}
+            {s.maskExport.result.warnings.holeDropped > 0 && ` · ${fill(t('screen.image-2d.sem.exportHoles'), { count: num(s.maskExport.result.warnings.holeDropped) })}`}
+            {s.maskExport.result.warnings.unknownClass > 0 && ` · ${fill(t('screen.image-2d.sem.exportUnknown'), { count: num(s.maskExport.result.warnings.unknownClass) })}`}
+            <button type="button" onClick={store.openSemanticExport}>
+              {t('screen.image-2d.sem.openExport')}
+            </button>
+          </p>
+        )}
         {s.kept > 0 && <p className="hint">{fill(t('screen.image-2d.kept'), { count: num(s.kept) })}</p>}
         {s.fileSize && (
           <p className="hint">
@@ -194,11 +228,16 @@ export default function Screen({ t, lang }: ScreenProps) {
           <Tool icon="point" label={t('screen.image-2d.tool.point')} keys="K" onClick={() => store.setTool('point')} disabled={!canDraw} pressed={s.tool === 'point'} />
           <Tool icon="select" label={t('screen.image-2d.tool.select')} keys="V, Ctrl+J" onClick={() => store.setTool('select')} pressed={s.tool === 'select'} />
           <hr />
+          <Tool icon="brush" label={t('screen.image-2d.tool.brush')} keys="B" onClick={() => store.setTool('brush')} disabled={!canMask} pressed={s.tool === 'brush'} />
+          <Tool icon="eraser" label={t('screen.image-2d.tool.eraser')} keys="E" onClick={() => store.setTool('eraser')} disabled={!canMask} pressed={s.tool === 'eraser'} />
+          <Tool icon="fill" label={t('screen.image-2d.tool.fill')} keys="G" onClick={() => store.setTool('fill')} disabled={!canMask} pressed={s.tool === 'fill'} />
+          <Tool icon="maskPolygon" label={t('screen.image-2d.tool.maskPolygon')} keys="L" onClick={() => store.setTool('mask-polygon')} disabled={!canMask} pressed={s.tool === 'mask-polygon'} />
+          <hr />
           <Tool icon="editLabel" label={t('screen.image-2d.editLabel')} keys="Ctrl+E" onClick={() => store.editLabel([innerWidth / 2, innerHeight / 3])} disabled={!canEdit} />
           <Tool icon="duplicate" label={t('screen.image-2d.duplicate')} keys="Ctrl+D" onClick={() => store.duplicate(10 / zoomStore.get(), 10 / zoomStore.get())} disabled={!canEdit} />
           <Tool icon="delete" label={t('screen.image-2d.deleteShape')} keys="Delete" onClick={store.deleteSelected} disabled={!canEdit} />
-          <Tool icon="undo" label={t('screen.image-2d.undo')} keys="Ctrl+Z" onClick={store.undo} disabled={!s.undo.length || !!s.readOnly} />
-          <Tool icon="redo" label={t('screen.image-2d.redo')} keys="Ctrl+Y" onClick={store.redo} disabled={!s.redo.length || !!s.readOnly} />
+          <Tool icon="undo" label={t('screen.image-2d.undo')} keys="Ctrl+Z" onClick={store.undo} disabled={!store.canUndo(s)} />
+          <Tool icon="redo" label={t('screen.image-2d.redo')} keys="Ctrl+Y" onClick={store.redo} disabled={!store.canRedo(s)} />
           <hr />
           <Tool icon="zoomIn" label={t('screen.image-2d.zoomIn')} keys="+, Ctrl++" onClick={() => viewCommand('in')} disabled={!s.bitmap} />
           <ZoomBox t={t} disabled={!s.bitmap} />
@@ -211,6 +250,74 @@ export default function Screen({ t, lang }: ScreenProps) {
         </div>
 
         <div className="editor-stage">
+          {s.folder && maskTool && (
+            <div className="mask-strip" role="toolbar" aria-label={t('screen.image-2d.sem.toolbar')}>
+              <label className="mask-control" title={t('screen.image-2d.sem.radius')}>
+                <Icon name="brushSize" />
+                <input
+                  type="range"
+                  min={MIN_BRUSH_RADIUS}
+                  max={MAX_BRUSH_RADIUS}
+                  value={s.brushRadius}
+                  onChange={(e) => store.setBrushRadius(Number(e.target.value))}
+                  aria-label={t('screen.image-2d.sem.radius')}
+                />
+                <span className="mask-val">{fill(t('screen.image-2d.sem.radiusValue'), { px: num(s.brushRadius) })}</span>
+              </label>
+              <div className="mask-shapes" role="group" aria-label={t('screen.image-2d.sem.tip')}>
+                <button
+                  type="button"
+                  className="mask-icon-btn"
+                  aria-pressed={s.brushShape === 'circle'}
+                  aria-label={t('screen.image-2d.sem.circle')}
+                  title={t('screen.image-2d.sem.circle')}
+                  onClick={() => store.setBrushShape('circle')}
+                >
+                  <Icon name="brushCircle" />
+                </button>
+                <button
+                  type="button"
+                  className="mask-icon-btn"
+                  aria-pressed={s.brushShape === 'square'}
+                  aria-label={t('screen.image-2d.sem.square')}
+                  title={t('screen.image-2d.sem.square')}
+                  onClick={() => store.setBrushShape('square')}
+                >
+                  <Icon name="brushSquare" />
+                </button>
+              </div>
+              <label className="mask-control" title={t('screen.image-2d.sem.opacity')}>
+                <Icon name="opacity" />
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={s.maskOpacity}
+                  onChange={(e) => store.setMaskOpacity(Number(e.target.value))}
+                  aria-label={t('screen.image-2d.sem.opacity')}
+                />
+                <span className="mask-val">{fill(t('screen.image-2d.sem.opacityValue'), { pct: num(s.maskOpacity) })}</span>
+              </label>
+              <label className="mask-check" title="Shift+M">
+                <input
+                  type="checkbox"
+                  checked={s.preserveMask}
+                  onChange={(e) => store.setPreserveMask(e.target.checked)}
+                />
+                <span>{t('screen.image-2d.sem.preserve')}</span>
+              </label>
+              <button
+                type="button"
+                className="mask-icon-btn mask-visibility-btn"
+                aria-pressed={!s.maskVisible}
+                aria-label={s.maskVisible ? t('screen.image-2d.sem.hide') : t('screen.image-2d.sem.show')}
+                title={`${s.maskVisible ? t('screen.image-2d.sem.hide') : t('screen.image-2d.sem.show')} (M)`}
+                onClick={store.toggleMaskVisible}
+              >
+                <Icon name={s.maskVisible ? 'eye' : 'eyeOff'} />
+              </button>
+            </div>
+          )}
           {s.folder ? (
             <Canvas t={t} lang={lang} name={image?.name ?? ''} />
           ) : (
@@ -225,6 +332,97 @@ export default function Screen({ t, lang }: ScreenProps) {
         </div>
 
         <aside className="editor-docks">
+          <section className="dock dock-semantic">
+            <h2>{t('screen.image-2d.sem.title')}</h2>
+            {s.semanticSchemaError && (
+              <p className="hint error" role="alert">
+                {t(s.semanticSchemaError)}
+              </p>
+            )}
+            {!s.semanticSchemaError && semClasses.length === 0 && (
+              <p className="hint">{t('screen.image-2d.sem.empty')}</p>
+            )}
+            <ul className="dock-list">
+              {semClasses.map((cls, i) => (
+                <li key={cls.id} className="dock-row sem-row">
+                  <input
+                    type="color"
+                    className="sem-color"
+                    value={cls.color}
+                    disabled={!s.folder || !!s.semanticSchemaError}
+                    aria-label={`${t('screen.image-2d.sem.color')}: ${cls.name}`}
+                    title={t('screen.image-2d.sem.color')}
+                    onChange={(e) => void store.setSemanticClassColor(cls.id, e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="editor-item"
+                    aria-pressed={s.activeMaskClass === cls.id}
+                    onClick={() => store.selectMaskClass(cls.id)}
+                  >
+                    <span className="sem-id">{cls.id}</span>
+                    <span className="editor-name">{cls.name}</span>
+                    {i < 9 && <kbd>{i + 1}</kbd>}
+                  </button>
+                </li>
+              ))}
+              <li className="dock-row sem-row sem-ignore-row">
+                <span className="swatch sem-ignore-swatch" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="editor-item"
+                  aria-pressed={s.activeMaskClass === IGNORE_ID}
+                  onClick={() => store.selectMaskClass(IGNORE_ID)}
+                >
+                  <span className="sem-id">{IGNORE_ID}</span>
+                  <span className="editor-name">{t('screen.image-2d.sem.ignore')}</span>
+                  <kbd>I</kbd>
+                </button>
+              </li>
+            </ul>
+            <form
+              className="editor-add sem-add"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void store.addSemanticClass(newSemName, semColorValue);
+                setNewSemName('');
+                setNewSemColor('');
+              }}
+            >
+              <input
+                type="color"
+                className="sem-color"
+                value={semColorValue}
+                disabled={!s.folder || !!s.semanticSchemaError || semClasses.length >= 254}
+                aria-label={t('screen.image-2d.sem.color')}
+                onChange={(e) => setNewSemColor(e.target.value)}
+              />
+              <input
+                value={newSemName}
+                maxLength={256}
+                disabled={!s.folder || !!s.semanticSchemaError || semClasses.length >= 254}
+                onChange={(e) => setNewSemName(e.target.value)}
+                placeholder={t('screen.image-2d.sem.newClass')}
+                aria-label={t('screen.image-2d.sem.newClass')}
+              />
+              <button
+                type="submit"
+                disabled={!s.folder || !!s.semanticSchemaError || !newSemName.trim() || semClasses.length >= 254}
+              >
+                {t('screen.image-2d.addLabel')}
+              </button>
+            </form>
+            {/* Export covers every mask in the folder, so it sits with the class list, not the brush strip. */}
+            <button
+              type="button"
+              className="dock-action mask-export-btn"
+              disabled={!s.folder || !!s.semanticSchemaError || s.maskExport.busy}
+              onClick={() => void store.exportSemanticMasks()}
+            >
+              {s.maskExport.busy ? t('screen.image-2d.sem.exporting') : t('screen.image-2d.sem.export')}
+            </button>
+          </section>
+
           <section className="dock dock-classes">
             <h2>{t('screen.image-2d.classes')}</h2>
             {s.classes.length === 0 && <p className="hint">{t('screen.image-2d.noClasses')}</p>}
@@ -448,7 +646,7 @@ export default function Screen({ t, lang }: ScreenProps) {
           ))}
         </ul>
       </details>
-      <PlannedSlots manifest={manifest} t={t} ready={['classification', 'bbox', 'polygon', 'obb', 'keypoint']} />
+      <PlannedSlots manifest={manifest} t={t} ready={['classification', 'bbox', 'polygon', 'semantic', 'keypoint', 'obb']} />
       <LabelDialog t={t} lang={lang} />
     </article>
   );

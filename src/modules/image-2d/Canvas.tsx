@@ -5,6 +5,10 @@ import {
   nearestEdge, nearestPoint, obbFrom, pick, rectFrom, removePoint, rotateShape, rotationHandle, toImage, toScreen,
   wheelFactor, zoomAt, ZOOM_STEP, type Point, type Shape, type View,
 } from './geometry.ts';
+import {
+  BACKGROUND_ID, buildLut, extractPatch, floodFill, IGNORE_DARK_ABGR, IGNORE_ID, IGNORE_LIGHT_ABGR,
+  paintBrushStroke, rasterizePolygon, unionRect, type Rect,
+} from './mask.ts';
 import * as store from './store.ts';
 
 const GRAB = 7; // screen px: distance that grabs a point or an edge
@@ -26,6 +30,7 @@ const CONTROL_KEYS = new Set(['Space', 'Enter', 'NumpadEnter', 'ArrowLeft', 'Arr
 type Draft =
   | { kind: 'rectangle'; as: 'rectangle' | 'rotation'; a: Point; b: Point; down: Point; dragged: boolean; waiting: boolean }
   | { kind: 'polygon'; points: Point[]; hover: Point }
+  | { kind: 'mask-polygon'; points: Point[]; hover: Point }
   | { kind: 'point'; p: Point; down: Point; moved: boolean; shift: boolean };
 type Drag =
   | { type: 'pan'; sx: number; sy: number; view: View }
@@ -76,9 +81,13 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
   const preview = useRef<Shape | null>(null);
   const space = useRef(false);
   const frame = useRef(0);
-  const mouse = useRef<Point | null>(null); // screen px, for the cross lines
+  const mouse = useRef<Point | null>(null); // screen px, for the cross lines and brush cursor
   const client = useRef<Point>([0, 0]); // last pointer position in the window, where the label dialog opens
   const hover = useRef<Hover>({ id: null, vertex: null });
+  const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const maskImgDataRef = useRef<ImageData | null>(null);
+  const lutRef = useRef<Uint32Array>(buildLut([]));
+  const strokeRef = useRef<{ before: Uint8Array; dirty: Rect | null; last: Point; value: number; preserve: boolean } | null>(null);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [, bump] = useState(0); // forces a status-line update while rotating even outside the image
   const zoom = useSyncExternalStore(zoomStore.subscribe, zoomStore.get);
@@ -89,6 +98,63 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
   const requestDraw = () => {
     if (!frame.current) frame.current = requestAnimationFrame(() => ((frame.current = 0), draw()));
   };
+
+  /** Syncs only the dirty rectangle (or whole image when null) from `store.mask` into the offscreen mask canvas. */
+  function syncMaskRect(rect: Rect | null) {
+    const st = store.getState();
+    if (!st.mask || st.width <= 0 || st.height <= 0) {
+      maskCanvasRef.current = null;
+      maskImgDataRef.current = null;
+      return;
+    }
+    let mc = maskCanvasRef.current;
+    if (!mc || mc.width !== st.width || mc.height !== st.height) {
+      mc = document.createElement('canvas');
+      mc.width = st.width;
+      mc.height = st.height;
+      maskCanvasRef.current = mc;
+      maskImgDataRef.current = mc.getContext('2d')!.createImageData(st.width, st.height);
+      rect = null; // new buffer must be filled completely
+    }
+    const mctx = mc.getContext('2d');
+    const imgData = maskImgDataRef.current;
+    if (!mctx || !imgData) return;
+    const x0 = rect ? Math.max(0, rect.x0) : 0;
+    const y0 = rect ? Math.max(0, rect.y0) : 0;
+    const x1 = rect ? Math.min(st.width, rect.x1) : st.width;
+    const y1 = rect ? Math.min(st.height, rect.y1) : st.height;
+    if (x0 >= x1 || y0 >= y1) return;
+
+    const u32 = new Uint32Array(imgData.data.buffer);
+    const lut = lutRef.current;
+    const mask = st.mask;
+    const w = st.width;
+    for (let y = y0; y < y1; y++) {
+      const row = y * w;
+      for (let x = x0; x < x1; x++) {
+        const idx = row + x;
+        const v = mask[idx];
+        // Diagonal 4px gray stripe makes ignore (255) pixels unmistakable on any background.
+        u32[idx] = v === IGNORE_ID ? ((((x + y) >> 2) & 1) ? IGNORE_LIGHT_ABGR : IGNORE_DARK_ABGR) : lut[v];
+      }
+    }
+    mctx.putImageData(imgData, 0, 0, x0, y0, x1 - x0, y1 - y0);
+  }
+
+  function finishStroke() {
+    const active = strokeRef.current;
+    strokeRef.current = null;
+    const st = store.getState();
+    if (active?.dirty && st.mask && st.width > 0) {
+      store.commitMaskPatch(extractPatch(active.before, st.mask, st.width, active.dirty));
+    }
+  }
+
+  function activeMaskColor(st: store.State) {
+    if (st.activeMaskClass === IGNORE_ID) return '#c8c8c8';
+    if (st.activeMaskClass === BACKGROUND_ID) return '#ffffff';
+    return st.semanticSchema?.classes.find((c) => c.id === st.activeMaskClass)?.color ?? '#5ad19a';
+  }
 
   function draw() {
     const canvas = canvasRef.current;
@@ -102,6 +168,14 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     if (!st.bitmap) return;
     ctx.imageSmoothingEnabled = v.scale < 2; // zoomed in, pixels stay sharp
     ctx.drawImage(st.bitmap, v.x, v.y, st.width * v.scale, st.height * v.scale);
+    // Semantic mask overlay: drawn from the offscreen dirty-rect mask canvas with no smoothing.
+    if (st.maskVisible && st.mask && st.maskOpacity > 0 && maskCanvasRef.current && st.width > 0 && st.height > 0) {
+      ctx.save();
+      ctx.globalAlpha = st.maskOpacity / 100;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(maskCanvasRef.current, v.x, v.y, st.width * v.scale, st.height * v.scale);
+      ctx.restore();
+    }
     const h = hover.current;
     const stage = canvas.closest('.editor-stage');
     const canvasBg = (stage && getComputedStyle(stage).backgroundColor) || '#1b1f24';
@@ -197,10 +271,37 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     } else if (d?.kind === 'polygon') {
       trace(ctx, [...d.points, d.hover], false);
       ctx.stroke();
+    } else if (d?.kind === 'mask-polygon') {
+      ctx.strokeStyle = activeMaskColor(st);
+      trace(ctx, [...d.points, d.hover], false);
+      ctx.stroke();
     }
     ctx.setLineDash([]);
     if (d?.kind === 'polygon') handles(ctx, d.points, color, d.points.length >= 3 ? 0 : -1);
-    if (mouse.current && st.tool !== 'select' && !st.readOnly && !ask) crossLines(ctx, mouse.current);
+    else if (d?.kind === 'mask-polygon') handles(ctx, d.points, activeMaskColor(st), d.points.length >= 3 ? 0 : -1);
+    const maskTool = store.isMaskTool(st.tool);
+    if (mouse.current && !ask && !panning) {
+      if ((st.tool === 'brush' || st.tool === 'eraser') && !st.maskReadOnly) {
+        brushCursor(ctx, mouse.current, st.brushRadius * v.scale, st.brushShape);
+      } else if (maskTool && !st.maskReadOnly) {
+        crossLines(ctx, mouse.current);
+      } else if (!maskTool && st.tool !== 'select' && !st.readOnly) {
+        crossLines(ctx, mouse.current);
+      }
+    }
+  }
+
+  /** Brush/eraser radius indicator: dark + light outline so it stays visible over any image tone. */
+  function brushCursor(ctx: CanvasRenderingContext2D, [x, y]: Point, r: number, shape: 'circle' | 'square') {
+    const rad = Math.max(1, r);
+    for (const [strokeStyle, lineWidth] of [['rgba(0,0,0,0.85)', 2.5], ['rgba(255,255,255,0.95)', 1.2]] as const) {
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lineWidth;
+      ctx.beginPath();
+      if (shape === 'square') ctx.rect(x - rad, y - rad, rad * 2, rad * 2);
+      else ctx.arc(x, y, rad, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
   }
 
   /** Cross lines through the pointer while drawing; black and white dashes show on any image. */
@@ -455,6 +556,22 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     requestDraw();
   }
 
+  function finishMaskPolygon(points: Point[], erase: boolean) {
+    draft.current = null;
+    const st = store.getState();
+    if (points.length >= 3 && st.mask && !st.maskReadOnly) {
+      const before = new Uint8Array(st.mask);
+      const value = erase ? BACKGROUND_ID : st.activeMaskClass;
+      const preserve = erase ? false : st.preserveMask;
+      const dirty = rasterizePolygon(st.mask, st.width, st.height, points, value, preserve);
+      if (dirty) {
+        syncMaskRect(dirty);
+        store.commitMaskPatch(extractPatch(before, st.mask, st.width, dirty));
+      }
+    }
+    requestDraw();
+  }
+
   function startPan(sx: number, sy: number) {
     drag.current = { type: 'pan', sx, sy, view: view.current };
     setPanning(true);
@@ -472,7 +589,40 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     if (e.button === 1 || (e.button === 0 && space.current)) return startPan(sx, sy);
     if (e.button !== 0) return;
     const editable = !st.readOnly;
+    const canMask = !st.maskReadOnly && !!st.mask;
     const d = draft.current;
+    if ((st.tool === 'brush' || st.tool === 'eraser') && canMask && st.mask) {
+      const value = st.tool === 'eraser' ? BACKGROUND_ID : st.activeMaskClass;
+      const preserve = st.tool === 'eraser' ? false : st.preserveMask;
+      const before = new Uint8Array(st.mask);
+      const dirty = paintBrushStroke(st.mask, st.width, st.height, p[0], p[1], p[0], p[1], st.brushRadius, st.brushShape, value, preserve);
+      strokeRef.current = { before, dirty, last: p, value, preserve };
+      if (dirty) syncMaskRect(dirty);
+      return requestDraw();
+    }
+    if (st.tool === 'fill' && canMask && st.mask) {
+      const ix = Math.floor(p[0]);
+      const iy = Math.floor(p[1]);
+      if (ix >= 0 && ix < st.width && iy >= 0 && iy < st.height) {
+        const before = new Uint8Array(st.mask);
+        const dirty = floodFill(st.mask, st.width, st.height, ix, iy, st.activeMaskClass, st.preserveMask);
+        if (dirty) {
+          syncMaskRect(dirty);
+          store.commitMaskPatch(extractPatch(before, st.mask, st.width, dirty));
+        }
+      }
+      return requestDraw();
+    }
+    if (st.tool === 'mask-polygon' && canMask) {
+      if (d?.kind !== 'mask-polygon') draft.current = { kind: 'mask-polygon', points: [inside], hover: inside };
+      else {
+        const [fx, fy] = toScreen(view.current, d.points[0]);
+        if (d.points.length >= 3 && Math.hypot(fx - sx, fy - sy) <= CLOSE) return finishMaskPolygon(d.points, e.altKey);
+        draft.current = { ...d, points: [...d.points, inside] };
+      }
+      return requestDraw();
+    }
+    if (store.isMaskTool(st.tool)) return;
     if ((st.tool === 'rectangle' || st.tool === 'rotation') && editable) {
       if (d?.kind === 'rectangle' && d.waiting) return finishRect({ ...d, b: inside });
       draft.current = { kind: 'rectangle', as: st.tool, a: inside, b: inside, down: [sx, sy], dragged: false, waiting: false };
@@ -537,6 +687,20 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     setCursor(st.bitmap && p[0] >= 0 && p[1] >= 0 && p[0] <= st.width && p[1] <= st.height ? p : null);
     const g = drag.current;
     const d = draft.current;
+    const activeStroke = strokeRef.current;
+    if (activeStroke && st.mask) {
+      const dirty = paintBrushStroke(
+        st.mask, st.width, st.height,
+        activeStroke.last[0], activeStroke.last[1], p[0], p[1],
+        st.brushRadius, st.brushShape, activeStroke.value, activeStroke.preserve,
+      );
+      activeStroke.last = p;
+      if (dirty) {
+        activeStroke.dirty = unionRect(activeStroke.dirty, dirty);
+        syncMaskRect(dirty);
+      }
+      return requestDraw();
+    }
     if (!g && st.tool === 'select' && st.bitmap) {
       const h = under(p);
       hover.current = h;
@@ -565,12 +729,16 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     else if (d?.kind === 'rectangle') {
       const moved = (e.buttons & 1) === 1 && Math.hypot(sx - d.down[0], sy - d.down[1]) >= DRAG;
       draft.current = { ...d, b: clampPoint(p, st.width, st.height), dragged: d.dragged || (!d.waiting && moved) };
-    } else if (d?.kind === 'polygon') draft.current = { ...d, hover: clampPoint(p, st.width, st.height) };
+    } else if (d?.kind === 'polygon' || d?.kind === 'mask-polygon') draft.current = { ...d, hover: clampPoint(p, st.width, st.height) };
     else if (d?.kind === 'point' && Math.hypot(sx - d.down[0], sy - d.down[1]) > POINT_MOVE) draft.current = { ...d, moved: true };
     requestDraw();
   }
 
   function onPointerUp(e: ReactPointerEvent<HTMLCanvasElement>) {
+    if (strokeRef.current) {
+      finishStroke();
+      return requestDraw();
+    }
     const g = drag.current;
     drag.current = null;
     setPanning(false);
@@ -607,12 +775,14 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     const tol = GRAB / view.current.scale;
     const d = draft.current;
     // As AnyLabeling: a double click closes the polygon; its second click added the same point again.
-    if (d?.kind === 'polygon') {
+    if (d?.kind === 'polygon' || d?.kind === 'mask-polygon') {
       const pts = d.points;
       const twice = pts.length >= 2 && Math.hypot(pts.at(-1)![0] - pts.at(-2)![0], pts.at(-1)![1] - pts.at(-2)![1]) <= tol;
       const points = twice ? pts.slice(0, -1) : pts;
-      if (points.length >= 3) finishPolygon(points);
-      else draft.current = { ...d, points };
+      if (points.length >= 3) {
+        if (d.kind === 'polygon') finishPolygon(points);
+        else finishMaskPolygon(points, e.altKey);
+      } else draft.current = { ...d, points };
       return requestDraw();
     }
     const selected = st.shapes.find((x) => x.id === st.selected);
@@ -639,8 +809,13 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     const canvas = canvasRef.current!;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (!store.getState().bitmap) return;
+      const st = store.getState();
+      if (!st.bitmap) return;
       if (!e.deltaY) return;
+      if (e.altKey && store.isMaskTool(st.tool)) {
+        store.stepBrushRadius(e.deltaY < 0 ? 1 : -1);
+        return requestDraw();
+      }
       const [sx, sy] = screenPos(e);
       setView(zoomAt(view.current, wheelFactor(e.deltaY, e.deltaMode, e.ctrlKey || e.metaKey, size.current.h), sx, sy));
     };
@@ -657,7 +832,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     const onKeyDown = (e: KeyboardEvent) => {
       const el = e.target instanceof Element ? e.target : null;
       const input = el?.closest('input');
-      const toggle = !!input && (input.type === 'checkbox' || input.type === 'radio');
+      const toggle = !!input && (input.type === 'checkbox' || input.type === 'radio' || input.type === 'range');
       if (el?.closest('textarea, select, [contenteditable="true"], dialog') || (input && !toggle)) return;
       if (toggle && CONTROL_KEYS.has(e.code)) return;
       const st = store.getState();
@@ -670,7 +845,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       if (e.ctrlKey || e.metaKey) {
         if (e.code === 'KeyZ' && !e.shiftKey) {
           // While drawing a polygon Ctrl+Z takes back its last point (AnyLabeling).
-          if (d?.kind === 'polygon') draft.current = d.points.length > 1 ? { ...d, points: d.points.slice(0, -1) } : null;
+          if (d?.kind === 'polygon' || d?.kind === 'mask-polygon') draft.current = d.points.length > 1 ? { ...d, points: d.points.slice(0, -1) } : null;
           else store.undo();
         } else if (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)) store.redo();
         else if (e.code === 'KeyS') void store.saveNow();
@@ -686,8 +861,15 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         e.preventDefault(); // also keeps the window's own zoom (Ctrl + / - / 0) off the page
         return requestDraw();
       }
+      // Alt+Enter closes mask-polygon in remove mode.
+      if (e.altKey && (e.code === 'Enter' || e.code === 'NumpadEnter') && d?.kind === 'mask-polygon') {
+        finishMaskPolygon(d.points, true);
+        e.preventDefault();
+        return requestDraw();
+      }
       if (e.altKey) return;
       const canDraw = !!st.bitmap && !st.readOnly;
+      const canMask = !!st.bitmap && !st.maskReadOnly && !!st.mask;
       const arrow = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, Point>)[e.code];
       if (arrow) {
         if (st.selected === null || d) return;
@@ -725,6 +907,36 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         case 'KeyK':
           if (canDraw) store.setTool('point');
           break;
+        case 'KeyB':
+          if (canMask) store.setTool('brush');
+          break;
+        case 'KeyE':
+          if (canMask) store.setTool('eraser');
+          break;
+        case 'KeyG':
+          if (canMask) store.setTool('fill');
+          break;
+        case 'KeyL':
+          if (canMask) store.setTool('mask-polygon');
+          break;
+        case 'BracketLeft':
+          store.stepBrushRadius(-1);
+          break;
+        case 'BracketRight':
+          store.stepBrushRadius(1);
+          break;
+        case 'KeyM':
+          if (e.shiftKey) store.togglePreserveMask();
+          else store.toggleMaskVisible();
+          break;
+        case 'KeyI':
+          store.selectMaskClass(IGNORE_ID);
+          break;
+        case 'Digit0':
+        case 'Numpad0':
+          if (!e.shiftKey && store.isMaskTool(st.tool)) store.selectMaskClass(BACKGROUND_ID);
+          else return;
+          break;
         case 'KeyH':
           if (canDraw && !d && st.shapes.find((x) => x.id === st.selected)?.kind === 'point') store.toggleDifficult();
           else return;
@@ -745,7 +957,9 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
           break;
         }
         case 'Escape':
-          if (drag.current) {
+          if (strokeRef.current) {
+            finishStroke();
+          } else if (drag.current) {
             drag.current = null;
             preview.current = null;
             setPanning(false);
@@ -756,14 +970,15 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
           break;
         case 'Enter':
         case 'NumpadEnter':
-          if (d?.kind !== 'polygon') return;
-          finishPolygon(d.points);
+          if (d?.kind === 'polygon') finishPolygon(d.points);
+          else if (d?.kind === 'mask-polygon') finishMaskPolygon(d.points, false);
+          else return;
           break;
         case 'Backspace': {
           // Drawing: the last point. Over a point of the selected polygon: that point (AnyLabeling). Else the shape.
           const v = hover.current.vertex;
           const target = st.shapes.find((x) => x.id === v?.id && x.id === st.selected);
-          if (d?.kind === 'polygon') draft.current = d.points.length > 1 ? { ...d, points: d.points.slice(0, -1) } : null;
+          if (d?.kind === 'polygon' || d?.kind === 'mask-polygon') draft.current = d.points.length > 1 ? { ...d, points: d.points.slice(0, -1) } : null;
           else if (target?.kind === 'polygon' && v) {
             const next = removePoint(target, v.index);
             if (next !== target) store.commit(st.shapes.map((x) => (x === target ? next : x)));
@@ -784,11 +999,18 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
           fit();
           break;
         default: {
-          // 1–9 pick a shape label (Shift+1–9 image classes are handled above before zoomKey).
+          // 1–9 pick a semantic class while a mask tool is active, or a vector label otherwise.
           if (e.shiftKey || !digit) return;
-          const name = st.labels[Number(digit[1]) - 1];
-          if (!name) return;
-          store.chooseLabel(name);
+          const idx = Number(digit[1]) - 1;
+          if (store.isMaskTool(st.tool)) {
+            const cls = st.semanticSchema?.classes[idx];
+            if (!cls) return;
+            store.selectMaskClass(cls.id);
+          } else {
+            const name = st.labels[idx];
+            if (!name) return;
+            store.chooseLabel(name);
+          }
         }
       }
       e.preventDefault();
@@ -810,8 +1032,25 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     };
   }, []);
 
-  // A new image is fitted; a tool or image change drops a half-drawn shape or an active drag.
+  // Subscribe to dirty-rect notifications from mask undo/redo/load.
   useEffect(() => {
+    return store.onMaskDirty((rect) => {
+      lutRef.current = buildLut(store.getState().semanticSchema?.classes ?? []);
+      syncMaskRect(rect);
+      requestDraw();
+    });
+  }, []);
+
+  // Rebuild LUT and sync full offscreen mask whenever the open mask buffer or semantic class table changes.
+  useEffect(() => {
+    lutRef.current = buildLut(s.semanticSchema?.classes ?? []);
+    syncMaskRect(null);
+    requestDraw();
+  }, [s.mask, s.semanticSchema]);
+
+  // A new image is fitted; a tool or image change drops a half-drawn shape or finishes an active stroke.
+  useEffect(() => {
+    if (strokeRef.current) finishStroke();
     draft.current = null;
     drag.current = null;
     preview.current = null;
@@ -824,11 +1063,16 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
 
   const num = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format;
   const percent = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: 0 }).format;
-  const drawing = s.tool !== 'select' && !s.readOnly;
+  const maskTool = store.isMaskTool(s.tool);
+  const drawing = maskTool ? !s.maskReadOnly : s.tool !== 'select' && !s.readOnly;
   const chosen = s.shapes.find((x) => x.id === s.selected);
   // While a box is being turned its preview shows the angle (each rotate move bumps a render tick).
   const turned = chosen?.kind === 'rotation' ? (preview.current?.id === chosen.id ? preview.current : chosen) : null;
   const placing = s.tool === 'point' && !s.readOnly && !!store.activeInstance(s);
+  const activeSemName =
+    s.activeMaskClass === IGNORE_ID ? t('screen.image-2d.sem.ignore')
+    : s.activeMaskClass === BACKGROUND_ID ? t('screen.image-2d.sem.background')
+    : (s.semanticSchema?.classes.find((c) => c.id === s.activeMaskClass)?.name ?? `#${s.activeMaskClass}`);
   return (
     <div className="editor-canvas-wrap">
       <div className="editor-canvas">
@@ -860,6 +1104,17 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
           <span className="editor-status-kp">
             {s.nextKey ? fill(t('screen.image-2d.kp.next'), { name: s.nextKey }) : t('screen.image-2d.kp.allPlaced')}
           </span>
+        )}
+        {maskTool && s.bitmap && (
+          <span>
+            {fill(t('screen.image-2d.sem.status'), {
+              name: activeSemName,
+              id: num(s.activeMaskClass),
+            })}
+          </span>
+        )}
+        {(s.tool === 'brush' || s.tool === 'eraser') && s.bitmap && (
+          <span>{fill(t('screen.image-2d.sem.radiusValue'), { px: num(s.brushRadius) })}</span>
         )}
       </p>
     </div>

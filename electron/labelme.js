@@ -34,14 +34,18 @@ export function comparePaths(a, b) {
 /** @param {string} imageFile */
 export const labelPath = (imageFile) => path.join(path.dirname(imageFile), `${path.parse(imageFile).name}.json`);
 
+/** @param {string} name */
+export const isMaskFile = (name) => name.toLowerCase().endsWith('.mask.png');
+
 /**
  * Images under dir and its subfolders (as AnyLabeling scans them), in natural order. `labeled`: a label file exists;
+ * `masked`: a semantic mask file (<name>.mask.png) exists;
  * `shared`: another image in the same folder has the same name without extension (a.jpg, a.png), so both would
  * write the same a.json. An unreadable subfolder is skipped; an unreadable dir throws IMAGE2D_FOLDER_UNREADABLE.
  * @param {string} dir
  */
 export async function listImages(dir, { limit = MAX_IMAGES } = {}) {
-  /** @type {{ rel: string, file: string, labeled: boolean, shared: boolean }[]} */
+  /** @type {{ rel: string, file: string, labeled: boolean, masked: boolean, shared: boolean }[]} */
   const images = [];
   let truncated = false;
   /** @param {string} folder @param {string} rel */
@@ -49,7 +53,7 @@ export async function listImages(dir, { limit = MAX_IMAGES } = {}) {
     const entries = await readdir(folder, { withFileTypes: true });
     const files = entries.filter((e) => e.isFile()).map((e) => e.name);
     const lower = new Set(files.map((name) => name.toLowerCase()));
-    const found = files.filter((name) => IMAGE_EXTENSIONS.includes(path.extname(name).toLowerCase()));
+    const found = files.filter((name) => !isMaskFile(name) && IMAGE_EXTENSIONS.includes(path.extname(name).toLowerCase()));
     /** @type {Map<string, number>} */
     const stems = new Map();
     for (const name of found) {
@@ -63,6 +67,7 @@ export async function listImages(dir, { limit = MAX_IMAGES } = {}) {
         rel: rel ? `${rel}/${name}` : name,
         file: path.join(folder, name),
         labeled: lower.has(`${stem}.json`),
+        masked: lower.has(`${name.toLowerCase()}.mask.png`),
         shared: (stems.get(stem) ?? 0) > 1,
       });
     }

@@ -1,7 +1,64 @@
 // Typed view of window.bridge from electron/preload.cjs. The page never passes file paths to it.
 // The audio region types live with the timeline helpers, so Node tests can use them without this DOM-only file.
 import type { AudioLane, AudioPeaks, AudioRegion } from './modules/audio/timeline.ts';
-export type { AudioLane, AudioPeaks, AudioRegion };
+import type { RelationDirection, TextDirection, TextRelation, TextSpan } from './modules/text-multimodal/offsets.ts';
+import type {
+  TsChannelMeta,
+  TsRegion,
+  TsRegionKind,
+  TsSourceFormat,
+  TsTask,
+  TsTimeAxis,
+  TsTimeMode,
+  TsWarnings,
+  TsWindowData,
+} from './modules/text-multimodal/ts-timeline.ts';
+import type {
+  AgentAction,
+  AgentActionType,
+  StepErrorType,
+  StepReview,
+  StepVerdict,
+  TrajectoryStep,
+  VlmExportFormat,
+  VlmMessage,
+  VlmMessageRole,
+  VlmMode,
+  VlmRegion,
+  VlmTask,
+  VlmTool,
+} from './modules/text-multimodal/vlm-helpers.ts';
+export type {
+  AgentAction,
+  AgentActionType,
+  AudioLane,
+  AudioPeaks,
+  AudioRegion,
+  RelationDirection,
+  StepErrorType,
+  StepReview,
+  StepVerdict,
+  TextDirection,
+  TextRelation,
+  TextSpan,
+  TrajectoryStep,
+  TsChannelMeta,
+  TsRegion,
+  TsRegionKind,
+  TsSourceFormat,
+  TsTask,
+  TsTimeAxis,
+  TsTimeMode,
+  TsWarnings,
+  TsWindowData,
+  VlmExportFormat,
+  VlmMessage,
+  VlmMessageRole,
+  VlmMode,
+  VlmRegion,
+  VlmTask,
+  VlmTool,
+};
 
 export interface VideoInfo {
   name: string;
@@ -182,11 +239,56 @@ export interface ImageFolder {
   id: number;
   name: string;
   /** name: path relative to the folder ('/'); shared: another image writes the same label file (a.jpg, a.png). */
-  images: { name: string; labeled: boolean; shared: boolean }[];
+  images: { name: string; labeled: boolean; masked: boolean; shared: boolean }[];
   truncated: boolean;
   /** The folder's keypoints.json, validated (null: none or invalid); schemaError: its error code when invalid. */
   schema: KeypointSchema | null;
   schemaError?: string;
+  /** The folder's semantic.json, validated (null: none or invalid); semanticSchemaError: its error code when invalid. */
+  semanticSchema: SemanticSchema | null;
+  semanticSchemaError?: string;
+}
+
+export interface SemanticClass {
+  id: number;
+  name: string;
+  color: string;
+}
+
+export interface SemanticSchema {
+  schemaVersion: 1;
+  classes: SemanticClass[];
+}
+
+export interface MaskStamp {
+  mtimeMs: number;
+  size: number;
+}
+
+export type OpenedMask =
+  | { labels: Uint8Array<ArrayBuffer> | null; stamp: MaskStamp | null }
+  | { error: string };
+
+export interface SemanticExportResult {
+  dir: string;
+  masks: number;
+  annotations: number;
+  yoloFiles: number;
+  skipped: number;
+  warnings: { holeDropped: number; unknownClass: number };
+}
+
+export interface SemanticBridge {
+  readSchema(folderId: number): Promise<{ schema: SemanticSchema | null; error?: string }>;
+  saveSchema(folderId: number, schema: SemanticSchema): Promise<SemanticSchema>;
+  open(folderId: number, index: number, width: number, height: number): Promise<OpenedMask>;
+  save(
+    folderId: number,
+    index: number,
+    edit: { stamp: MaskStamp | null; width: number; height: number; labels: Uint8Array },
+  ): Promise<{ stamp: MaskStamp | null }>;
+  export(folderId: number): Promise<SemanticExportResult | null>;
+  openOutput(): Promise<string>;
 }
 
 /** Keypoint skeleton schema (keypoints.json, electron/keypoints.js): per instance class its keypoint names and the
@@ -268,6 +370,419 @@ export interface AudioExportResult {
   skipped: number;
 }
 
+export type TextExportFormat = 'doccano' | 'labelstudio' | 'brat' | 'conll2003' | 'hf' | 'gliner';
+
+/** Text NER & relation editor (module text-multimodal, slot nlp). */
+export interface TextFolder {
+  folderId: number;
+  name: string;
+  files: { rel: string; labeled: boolean }[];
+  truncated: boolean;
+  vocab: { spans: string[]; relations: string[] };
+}
+
+export interface TextLabels {
+  stamp: number | null;
+  direction: TextDirection;
+  spans: TextSpan[];
+  relations: TextRelation[];
+  kept: number;
+  reserved: { spans: string[]; relations: string[] };
+  charLength: number | null;
+}
+
+export interface OpenedTextDoc {
+  text: string;
+  charLength: number;
+  labels: TextLabels | { error: string };
+}
+
+export interface TextHookInfo {
+  schemaVersion: 1;
+  modelId: string;
+  modelVersion: string;
+  runtime?: string;
+  tasks: ('ner' | 'relation')[];
+  zeroShot?: boolean;
+  classes?: string[];
+  relationClasses?: string[];
+}
+
+export interface TextPredictionResult {
+  spans: TextSpan[];
+  relations: TextRelation[];
+  droppedSpans: number;
+  droppedRelations: number;
+  dropped: number;
+}
+
+export interface TextExportResult {
+  dir: string;
+  written: string[];
+  files: number;
+  spans: number;
+  relations: number;
+  pending: number;
+  skipped: number;
+  warnings: { overlapsDropped: number; widenedSpans: number };
+}
+
+export interface TextlabBridge {
+  pickFolder(): Promise<TextFolder | null>;
+  open(folderId: number, index: number): Promise<OpenedTextDoc>;
+  save(
+    folderId: number,
+    index: number,
+    edit: { stamp: number | null; direction: TextDirection; spans: TextSpan[]; relations: TextRelation[] },
+  ): Promise<{ stamp: number | null }>;
+  pickScript(filterName: string): Promise<string | null>;
+  pickPython(filterName: string): Promise<string | null>;
+  connect(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<TextHookInfo>;
+  disconnect(): Promise<void>;
+  predict(
+    folderId: number,
+    index: number,
+    options?: { labels?: string[]; relationLabels?: string[] },
+  ): Promise<TextPredictionResult>;
+  export(folderId: number, formats?: TextExportFormat[]): Promise<TextExportResult | null>;
+  openOutput(): Promise<string>;
+}
+
+/** Time-series & sensor editor (module text-multimodal, slot time-series). */
+export interface TsFolder {
+  folderId: number;
+  name: string;
+  files: { rel: string; labeled: boolean }[];
+  truncated: boolean;
+  vocab: { labels: string[]; seriesLabels: string[] };
+}
+
+export interface TsLabels {
+  stamp: number | null;
+  seriesLabel: string | null;
+  regions: TsRegion[];
+  kept: number;
+  reserved: string[];
+  timeAxis: TsTimeAxis | null;
+}
+
+export interface OpenedTsFile {
+  format: TsSourceFormat;
+  delimiter: string;
+  columns: string[];
+  timeAxis: TsTimeAxis;
+  channels: TsChannelMeta[];
+  warnings: TsWarnings;
+  overview: TsWindowData;
+  labels: TsLabels | { error: string };
+}
+
+export interface TsHookInfo {
+  schemaVersion: 1;
+  modelId: string;
+  modelVersion: string;
+  runtime?: string;
+  tasks: TsTask[];
+}
+
+export interface TsPredictionResult {
+  regions: Omit<TsRegion, 'id'>[];
+  seriesLabel: string | null;
+  dropped: number;
+}
+
+export interface TsExportResult {
+  dir: string;
+  written: string[];
+  files: number;
+  regions: number;
+  pending: number;
+  skipped: number;
+}
+
+export interface TslabBridge {
+  pickFolder(): Promise<TsFolder | null>;
+  open(folderId: number, index: number, options?: { timeColumn?: string }): Promise<OpenedTsFile>;
+  window(
+    folderId: number,
+    index: number,
+    query: { start: number; end: number; widthPx: number; channels: string[] },
+  ): Promise<TsWindowData>;
+  save(
+    folderId: number,
+    index: number,
+    edit: { stamp: number | null; seriesLabel: string | null; regions: TsRegion[] },
+  ): Promise<{ stamp: number | null }>;
+  export(folderId: number): Promise<TsExportResult | null>;
+  openOutput(): Promise<string>;
+  pickScript(filterName: string): Promise<string | null>;
+  pickPython(filterName: string): Promise<string | null>;
+  connect(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<TsHookInfo>;
+  disconnect(): Promise<void>;
+  predict(folderId: number, index: number): Promise<TsPredictionResult>;
+  cancel(): Promise<void>;
+  onProgress(callback: (progress: { kind: 'open' | 'export'; done: number; total: number }) => void): () => void;
+}
+
+/** VLM & agent data editor (module text-multimodal, slot vlm-agent). */
+export interface VlmFolder {
+  folderId: number;
+  name: string;
+  mode: VlmMode;
+  items: { rel: string; labeled: boolean }[];
+  truncated: boolean;
+}
+
+export interface OpenedVlmImage {
+  bytes: Uint8Array<ArrayBuffer>;
+  width: number;
+  height: number;
+  labels: {
+    caption: string;
+    captionReview: 'accepted' | 'pending';
+    regions: VlmRegion[];
+    messages: VlmMessage[];
+    kept: number;
+  };
+  stamp: number | null;
+  readOnlyReason?: string;
+}
+
+export interface OpenedVlmTrajectory {
+  goal: string;
+  steps: TrajectoryStep[];
+  review: StepReview[];
+  stamp: number | null;
+  kept: number;
+  readOnlyReason?: string;
+}
+
+export interface OpenedStepImage {
+  bytes: Uint8Array<ArrayBuffer>;
+  width: number;
+  height: number;
+}
+
+export interface VlmHookInfo {
+  schemaVersion: 1;
+  modelId: string;
+  modelVersion: string;
+  runtime?: string;
+  tasks: VlmTask[];
+}
+
+export interface VlmPredictionResult {
+  caption: string | null;
+  answer: string | null;
+  regions: Omit<VlmRegion, 'id'>[];
+  stepVerdict: { verdict: 'correct' | 'incorrect' | 'unsure'; reason: string; score?: number } | null;
+  dropped: number;
+}
+
+export interface VlmExportResult {
+  dir: string;
+  written: string[];
+  exportedCount: number;
+  rejectedCount: number;
+  skippedCount: number;
+  pendingCount: number;
+  warnings: string[];
+}
+
+export interface VlmBridge {
+  pickFolder(options: { mode: VlmMode }): Promise<VlmFolder | null>;
+  openImage(folderId: number, index: number): Promise<OpenedVlmImage>;
+  saveImage(
+    folderId: number,
+    index: number,
+    edit: {
+      stamp: number | null;
+      width: number;
+      height: number;
+      caption: string;
+      captionReview: 'accepted' | 'pending';
+      regions: VlmRegion[];
+      messages: VlmMessage[];
+    },
+  ): Promise<{ stamp: number | null }>;
+  openTrajectory(folderId: number, index: number): Promise<OpenedVlmTrajectory>;
+  openStepImage(folderId: number, index: number, stepIndex: number): Promise<OpenedStepImage>;
+  saveTrajectory(
+    folderId: number,
+    index: number,
+    edit: { stamp: number | null; steps: StepReview[] },
+  ): Promise<{ stamp: number | null }>;
+  pickScript(filterName: string): Promise<string | null>;
+  pickPython(filterName: string): Promise<string | null>;
+  connect(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<VlmHookInfo>;
+  disconnect(): Promise<void>;
+  predict(
+    folderId: number,
+    index: number,
+    options?: { stepIndex?: number; task?: VlmTask; prompt?: string; width?: number; height?: number },
+  ): Promise<VlmPredictionResult>;
+  export(
+    folderId: number,
+    params?: { formats?: VlmExportFormat[]; options?: { embedImages?: boolean } },
+  ): Promise<VlmExportResult | null>;
+  openOutput(): Promise<string>;
+}
+
+/** Preference / RLHF data editor (module text-multimodal, slot preference). */
+export type PrefDatasetFormat = 'generic' | 'trl-dpo' | 'trl-dpo-chat' | 'openai-dpo' | 'hh-rlhf';
+export type PrefTask = 'pairwise' | 'ranking' | 'rating' | 'critique';
+export type PrefExportFormat =
+  | 'trl-dpo'
+  | 'trl-dpo-chat'
+  | 'trl-kto'
+  | 'trl-reward'
+  | 'openai-dpo'
+  | 'helpsteer2'
+  | 'sft';
+
+export interface PrefChatMessage {
+  role: string;
+  content: string;
+}
+
+export interface PrefCandidate {
+  id: string;
+  text: string;
+  model: string | null;
+}
+
+export interface PrefRankEntry {
+  id: string;
+  rank: number;
+  bad: boolean;
+}
+
+export interface PrefSuggestion {
+  modelId: string;
+  modelVersion: string;
+  winnerId?: string | null;
+  strength?: number | null;
+  ranking?: PrefRankEntry[] | null;
+  ratings?: Record<string, Record<string, number>> | null;
+  rationale?: string | null;
+  score?: number | null;
+}
+
+export interface PrefItemLabel {
+  displayOrder: string[];
+  blindRevealed: boolean;
+  decision: string | null;
+  winnerId: string | null;
+  strength: number | null;
+  ranking: PrefRankEntry[];
+  ratings: Record<string, Record<string, number>>;
+  tags: string[];
+  rationale: string;
+  editedResponse: string | null;
+  source: 'manual' | 'auto';
+  review: 'accepted' | 'pending';
+  updatedAt: string;
+  suggestion?: PrefSuggestion | null;
+}
+
+export interface PrefItemSummary {
+  itemId: string;
+  preview: string;
+  labeled: boolean;
+  pending: boolean;
+  candidateCount: number;
+}
+
+export interface PrefSession {
+  sessionId: number;
+  fileName: string;
+  count: number;
+  formatDetected: PrefDatasetFormat;
+  labeledCount: number;
+  items: PrefItemSummary[];
+  aspects: string[];
+  hasRubric: boolean;
+  rubricName: string | null;
+  rubricText: string | null;
+  stamp: string | null;
+  readOnly: boolean;
+  readOnlyError: string | null;
+  keptItems: number;
+  warnings: {
+    badLines: number;
+    truncated: boolean;
+    rubricError: string | null;
+  };
+}
+
+export interface OpenedPrefItem {
+  index: number;
+  itemId: string;
+  prompt: string | PrefChatMessage[];
+  candidates: PrefCandidate[];
+  canonicalIds: string[];
+  displayOrder: string[];
+  label: PrefItemLabel | null;
+  stamp: string | null;
+}
+
+export interface PrefReloadResult {
+  stamp: string | null;
+  labeledCount: number;
+  items: { itemId: string; labeled: boolean; pending: boolean }[];
+  aspects: string[];
+  readOnly: boolean;
+  readOnlyError: string | null;
+  keptItems: number;
+}
+
+export interface PrefHookInfo {
+  schemaVersion: 1;
+  modelId: string;
+  modelVersion: string;
+  runtime?: string;
+  tasks: PrefTask[];
+}
+
+export interface PrefExportResult {
+  dir: string;
+  written: string[];
+  counts: Record<string, number>;
+  acceptedItems: number;
+  warnings: {
+    skippedTie: number;
+    skippedBothBad: number;
+    skippedSkip: number;
+    skippedPending: number;
+    skippedUnlabeled: number;
+  };
+}
+
+export interface PrefBridge {
+  pickDataset(options?: { filterName?: string }): Promise<PrefSession | null>;
+  pickRubric(
+    sessionId: number,
+    filterName?: string,
+  ): Promise<{ name: string; text: string; aspects: string[] } | null>;
+  openItem(sessionId: number, index: number): Promise<OpenedPrefItem>;
+  save(
+    sessionId: number,
+    index: number,
+    itemId: string,
+    stamp: string | null,
+    patch: PrefItemLabel | null,
+  ): Promise<{ stamp: string | null; labeled: boolean; pending: boolean }>;
+  reload(sessionId: number): Promise<PrefReloadResult>;
+  export(sessionId: number, formats?: PrefExportFormat[]): Promise<PrefExportResult | null>;
+  openOutput(): Promise<string>;
+  openExternal(url: string): Promise<boolean>;
+  pickScript(filterName?: string): Promise<string | null>;
+  pickPython(filterName?: string): Promise<string | null>;
+  connect(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<PrefHookInfo>;
+  disconnect(): Promise<void>;
+  predict(sessionId: number, index: number): Promise<PrefSuggestion>;
+}
+
 export interface Bridge {
   pickAudioFolder(): Promise<AudioFolder | null>;
   openAudio(folderId: number, index: number): Promise<OpenedAudio>;
@@ -282,6 +797,10 @@ export interface Bridge {
   predictAudio(folderId: number, index: number): Promise<{ regions: Omit<AudioRegion, 'id'>[]; scene: string; dropped: number }>;
   exportAudioLabels(): Promise<AudioExportResult | null>;
   openAudioExport(): Promise<string>;
+  textlab: TextlabBridge;
+  tslab: TslabBridge;
+  vlm: VlmBridge;
+  pref: PrefBridge;
   pickImageFolder(): Promise<ImageFolder | null>;
   openImage(folderId: number, index: number): Promise<OpenedImage>;
   saveLabels(
@@ -291,6 +810,7 @@ export interface Bridge {
   ): Promise<{ stamp: number | null }>;
   /** Writes the COCO-17 template keypoints.json into the open folder; KEYPOINTS_EXISTS if there is one. */
   createKeypointSchema(folderId: number): Promise<KeypointSchema>;
+  semantic: SemanticBridge;
   pickHookScript(filterName?: string): Promise<string | null>;
   pickHookPython(filterName?: string): Promise<string | null>;
   connectHook(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<HookInfo>;

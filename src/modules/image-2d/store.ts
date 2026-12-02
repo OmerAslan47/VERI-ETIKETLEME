@@ -1,18 +1,52 @@
 // State of the 2D editor. It lives outside the components, so leaving the screen keeps the open folder,
 // the image, the undo history and a pending save (which still runs).
-import { bridge, type ImageFolder, type KeypointSchema } from '../../bridge.ts';
+import {
+  bridge,
+  type ImageFolder,
+  type KeypointSchema,
+  type MaskStamp,
+  type SemanticExportResult,
+  type SemanticSchema,
+} from '../../bridge.ts';
 import type { Key } from '../../i18n/index.ts';
 import { insideImage, moveShape, obbFrom, obbPoints, pasteInside, rotateShape, type Kind, type Point, type Shape } from './geometry.ts';
+import {
+  applyPatch,
+  BACKGROUND_ID,
+  clampRadius,
+  IGNORE_ID,
+  nextSemanticColor,
+  patchBytes,
+  trimUndoStack,
+  UNDO_MAX_BYTES,
+  UNDO_MAX_STEPS,
+  type BrushShape,
+  type MaskPatch,
+  type Rect,
+} from './mask.ts';
 
-export type Tool = 'select' | 'rectangle' | 'polygon' | 'rotation' | 'point';
+export type Tool = 'select' | 'rectangle' | 'polygon' | 'rotation' | 'point' | 'brush' | 'eraser' | 'fill' | 'mask-polygon';
+export const isMaskTool = (tool: Tool) => tool === 'brush' || tool === 'eraser' || tool === 'fill' || tool === 'mask-polygon';
+
 export type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
 /** Image-level classes of the open image (LabelMe top-level `flags`): class name → on. */
 export type Flags = Record<string, boolean>;
-/** One undo step: the shapes and the image classes before an edit. */
+/** Vector snapshot for one undo step. */
 type Snap = { shapes: Shape[]; flags: Flags };
+/** Unified undo/redo history: vector edits and semantic mask patches share one stack. */
+type HistoryEntry =
+  | { kind: 'vector'; before: Snap; after: Snap }
+  | { kind: 'mask'; patch: MaskPatch };
+
 /** The label dialog: for a just drawn shape (dropped on cancel) or to relabel shape `id`; `at` is where it opens
  * (client px). */
 export type Ask = { at: Point } & ({ kind: Kind; points: Point[] } | { id: number });
+
+export type MaskExportState = {
+  busy: boolean;
+  result: SemanticExportResult | null;
+  error: Key | null;
+};
 
 export type State = {
   folder: ImageFolder | null;
@@ -26,7 +60,7 @@ export type State = {
   fileSize: { width: number; height: number } | null;
   shapes: Shape[];
   kept: number;
-  /** Why the image cannot be edited (unreadable or shared label file, undecodable image). */
+  /** Why vector labels cannot be edited (unreadable or shared label file, undecodable image). */
   readOnly: Key | null;
   selected: number | null;
   tool: Tool;
@@ -35,8 +69,8 @@ export type State = {
   save: SaveState;
   error: Key | null;
   loading: boolean;
-  undo: Snap[];
-  redo: Snap[];
+  undo: HistoryEntry[];
+  redo: HistoryEntry[];
   ask: Ask | null;
   /** Image class names known this session: added here or read from opened files. */
   classes: string[];
@@ -56,16 +90,40 @@ export type State = {
   instance: number | null;
   /** The keypoint chosen in the dock (or by N) to place next; null or placed: the first missing one. */
   nextKey: string | null;
+  /** Semantic segmentation state: folder class table (semantic.json) and per-image Uint8Array mask. */
+  semanticSchema: SemanticSchema | null;
+  semanticSchemaError: Key | null;
+  mask: Uint8Array | null;
+  maskStamp: MaskStamp | null;
+  /** Why semantic masks cannot be edited (MASK_INVALID, SEMANTIC_SCHEMA_INVALID, undecodable image). */
+  maskReadOnly: Key | null;
+  /** Active semantic class id (0 = background, 1..254 = user class, 255 = ignore). */
+  activeMaskClass: number;
+  brushRadius: number;
+  brushShape: BrushShape;
+  maskOpacity: number;
+  maskVisible: boolean;
+  preserveMask: boolean;
+  maskExport: MaskExportState;
 };
 
 const ERRORS = [
   'IMAGE2D_NO_IMAGES', 'IMAGE2D_FOLDER_UNREADABLE', 'IMAGE2D_UNREADABLE',
   'LABEL_INVALID', 'LABEL_UNREADABLE', 'LABEL_CONFLICT', 'LABEL_SHARED', 'LABEL_SAVE_FAILED',
   'KEYPOINTS_INVALID', 'KEYPOINTS_EXISTS', 'KEYPOINTS_SAVE_FAILED',
+  'SEMANTIC_SCHEMA_INVALID', 'SEMANTIC_SCHEMA_SAVE_FAILED',
+  'MASK_INVALID', 'MASK_CONFLICT', 'MASK_SAVE_FAILED', 'SEMANTIC_EXPORT_FAILED',
 ];
 // IPC errors arrive as "Error invoking remote method …: Error: CODE".
 const errorKey = (err: unknown, fallback: string) =>
   `screen.image-2d.error.${ERRORS.find((code) => String(err).includes(code)) ?? fallback}` as Key;
+
+function readStoredInt(key: string, fallback: number, min: number, max: number) {
+  // A missing key is null, and Number(null) is 0: check for it before converting.
+  const stored = localStorage.getItem(key);
+  const raw = stored === null || stored.trim() === '' ? NaN : Number(stored);
+  return Number.isFinite(raw) ? Math.max(min, Math.min(max, Math.round(raw))) : fallback;
+}
 
 let state: State = {
   folder: null, index: 0, bitmap: null, width: 0, height: 0, stamp: null, fileSize: null, shapes: [], kept: 0,
@@ -74,7 +132,16 @@ let state: State = {
   showTexts: localStorage.getItem('image2d.showTexts') !== '0',
   autoLabel: localStorage.getItem('image2d.autoLabel') === '1',
   singleClass: localStorage.getItem('image2d.singleClass') !== '0',
+  semanticSchema: null, semanticSchemaError: null, mask: null, maskStamp: null, maskReadOnly: null,
+  activeMaskClass: BACKGROUND_ID,
+  brushRadius: readStoredInt('image2d.brushRadius', 15, 1, 200),
+  brushShape: localStorage.getItem('image2d.brushShape') === 'square' ? 'square' : 'circle',
+  maskOpacity: readStoredInt('image2d.maskOpacity', 50, 0, 100),
+  maskVisible: true,
+  preserveMask: false,
+  maskExport: { busy: false, result: null, error: null },
 };
+
 const listeners = new Set<() => void>();
 const set = (patch: Partial<State>) => {
   state = { ...state, ...patch };
@@ -86,9 +153,22 @@ export const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
+// Direct dirty-rect channel to Canvas so mask undo/redo/load updates only the affected rectangle.
+type MaskDirtyListener = (rect: Rect | null) => void;
+const maskDirtyListeners = new Set<MaskDirtyListener>();
+export const onMaskDirty = (listener: MaskDirtyListener) => {
+  maskDirtyListeners.add(listener);
+  return () => {
+    maskDirtyListeners.delete(listener);
+  };
+};
+const notifyMaskDirty = (rect: Rect | null) => maskDirtyListeners.forEach((fn) => fn(rect));
+
 let shapeId = 0;
-let version = 0; // bumped by every edit
-let savedVersion = 0;
+let vectorVersion = 0;
+let savedVectorVersion = 0;
+let maskVersion = 0;
+let savedMaskVersion = 0;
 let saving: Promise<boolean> | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let nav = 0; // the latest image request; older answers are dropped
@@ -97,10 +177,13 @@ let clipboard: Shape | null = null; // Ctrl+C, kept across images
 let nudged = { id: -1, version: -1, time: 0 }; // arrow key moves in a row make one undo step
 
 const SAVE_DELAY_MS = 500;
-const UNDO_LIMIT = 100;
 // The save request's limits (labelme.js checkEdit): names from files past them are not offered as classes.
 const MAX_CLASSES = 1000;
+const MAX_SEMANTIC_CLASSES = 254;
 const MAX_NAME = 256;
+
+const hasUnsaved = () => vectorVersion !== savedVectorVersion || maskVersion !== savedMaskVersion;
+const entryBytes = (entry: HistoryEntry) => (entry.kind === 'mask' ? patchBytes(entry.patch) : 0);
 
 /** Own entries only: a class named "constructor" must not read Object.prototype. */
 export const isOn = (flags: Flags, name: string) => Object.hasOwn(flags, name) && flags[name] === true;
@@ -112,22 +195,53 @@ function scheduleSave() {
 }
 
 async function writeOnce(): Promise<boolean> {
-  const { folder, index, stamp, width, height, shapes, classes, flags } = state;
-  if (version === savedVersion || !folder) return true;
-  const v = version;
+  const { folder, index, stamp, width, height, shapes, classes, flags, mask, maskStamp } = state;
+  if (!hasUnsaved() || !folder) return true;
+  const vVec = vectorVersion;
+  const vMask = maskVersion;
   set({ save: 'saving' });
+
+  let nextStamp = stamp;
+  let nextMaskStamp = maskStamp;
+  let images = folder.images;
+
   try {
-    const result = await bridge.saveLabels(folder.id, index, {
-      stamp, width, height, shapes: shapes.map(({ src, kind, label, points, group, difficult }) => ({ src, kind, label, points, group, difficult })),
-      // Every known class, on or off, as LabelMe writes its flags; none while no class exists (the file's flags stay).
-      flags: Object.fromEntries(classes.map((name) => [name, isOn(flags, name)])),
+    if (vVec !== savedVectorVersion) {
+      const result = await bridge.saveLabels(folder.id, index, {
+        stamp: nextStamp, width, height,
+        shapes: shapes.map(({ src, kind, label, points, group, difficult }) => ({ src, kind, label, points, group, difficult })),
+        // Every known class, on or off, as LabelMe writes its flags; none while no class exists (the file's flags stay).
+        flags: Object.fromEntries(classes.map((name) => [name, isOn(flags, name)])),
+      });
+      savedVectorVersion = vVec;
+      nextStamp = result.stamp;
+      images = images.map((image, i) => (i === index ? { ...image, labeled: result.stamp !== null } : image));
+    }
+    if (vMask !== savedMaskVersion && mask) {
+      const result = await bridge.semantic.save(folder.id, index, {
+        stamp: nextMaskStamp, width, height, labels: mask,
+      });
+      savedMaskVersion = vMask;
+      nextMaskStamp = result.stamp;
+      images = images.map((image, i) => (i === index ? { ...image, masked: result.stamp !== null } : image));
+    }
+    set({
+      stamp: nextStamp,
+      maskStamp: nextMaskStamp,
+      folder: { ...state.folder!, images },
+      save: hasUnsaved() ? 'dirty' : 'saved',
+      error: null,
     });
-    savedVersion = v;
-    const images = folder.images.map((image, i) => (i === index ? { ...image, labeled: result.stamp !== null } : image));
-    set({ stamp: result.stamp, folder: { ...folder, images }, save: version === v ? 'saved' : 'dirty', error: null });
     return true;
   } catch (err) {
-    set({ save: 'error', error: errorKey(err, 'LABEL_SAVE_FAILED') });
+    // Persist any part that did succeed (e.g. shapes saved before mask conflict).
+    set({
+      stamp: nextStamp,
+      maskStamp: nextMaskStamp,
+      folder: { ...state.folder!, images },
+      save: 'error',
+      error: errorKey(err, vMask !== savedMaskVersion ? 'MASK_SAVE_FAILED' : 'LABEL_SAVE_FAILED'),
+    });
     return false;
   }
 }
@@ -138,7 +252,7 @@ export async function saveNow(): Promise<boolean> {
   clearTimeout(saveTimer);
   while (saving) await saving;
   saving = (async () => {
-    while (version !== savedVersion && state.folder) if (!(await writeOnce())) return false;
+    while (hasUnsaved() && state.folder) if (!(await writeOnce())) return false;
     return true;
   })();
   try {
@@ -154,9 +268,20 @@ export async function openFolder() {
   try {
     const folder = await bridge.pickImageFolder();
     if (!folder) return set({ loading: false });
+    const semanticSchema = folder.semanticSchema ?? null;
+    const semanticSchemaError = folder.semanticSchemaError
+      ? errorKey(folder.semanticSchemaError, 'SEMANTIC_SCHEMA_INVALID')
+      : null;
     set({
-      folder, schema: folder.schema, instance: null, nextKey: null,
+      folder,
+      schema: folder.schema,
+      instance: null,
+      nextKey: null,
       schemaError: folder.schemaError ? errorKey(folder.schemaError, 'KEYPOINTS_INVALID') : null,
+      semanticSchema,
+      semanticSchemaError,
+      activeMaskClass: semanticSchema?.classes[0]?.id ?? BACKGROUND_ID,
+      maskExport: { busy: false, result: null, error: null },
     });
     await openAt(0, true);
   } catch (err) {
@@ -183,6 +308,9 @@ export async function openAt(index: number, discard = false) {
     // EXIF orientation applied, as AnyLabeling (and convert.js imageSize) read the image.
     bitmap = await createImageBitmap(new Blob([opened.bytes]), { imageOrientation: 'from-image' });
     if (token !== nav) return bitmap.close();
+    const openedMask = await bridge.semantic.open(folder.id, index, bitmap.width, bitmap.height);
+    if (token !== nav) return bitmap.close();
+
     const labels = 'error' in opened.labels ? null : opened.labels;
     const shapes = (labels?.shapes ?? []).map((s) => ({
       ...s,
@@ -196,63 +324,117 @@ export async function openAt(index: number, discard = false) {
       'error' in opened.labels ? errorKey(opened.labels.error, 'LABEL_UNREADABLE')
       : folder.images[index].shared ? errorKey('LABEL_SHARED', '')
       : null;
+
+    const maskInvalid = 'error' in openedMask;
+    const mask = maskInvalid
+      ? null
+      : openedMask.labels
+        ? new Uint8Array(openedMask.labels)
+        : new Uint8Array(bitmap.width * bitmap.height);
+    const maskStamp = maskInvalid ? null : openedMask.stamp;
+    const maskReadOnly = maskInvalid
+      ? errorKey(openedMask.error, 'MASK_INVALID')
+      : state.semanticSchemaError;
+
     const sized = labels?.width && labels.height && (labels.width !== bitmap.width || labels.height !== bitmap.height);
     target = null;
-    version = savedVersion = 0;
+    vectorVersion = savedVectorVersion = 0;
+    maskVersion = savedMaskVersion = 0;
     state.bitmap?.close();
     set({
       index, bitmap, width: bitmap.width, height: bitmap.height, stamp: labels?.stamp ?? null,
       fileSize: sized ? { width: labels.width!, height: labels.height! } : null,
       shapes, kept: labels?.kept ?? 0, readOnly, selected: null, undo: [], redo: [], save: 'saved', error: null, ask: null, hidden: [],
       labels: names, active: state.active ?? names[0] ?? null, loading: false, classes, flags, instance: null, nextKey: null,
+      mask, maskStamp, maskReadOnly,
     });
+    notifyMaskDirty(null);
   } catch (err) {
     bitmap?.close();
     if (token !== nav) return;
     // The image stays selected (so A/D can skip it) but cannot be edited.
     const error = errorKey(err, 'IMAGE2D_UNREADABLE');
     target = null;
-    version = savedVersion = 0;
+    vectorVersion = savedVectorVersion = 0;
+    maskVersion = savedMaskVersion = 0;
     state.bitmap?.close();
     set({
       index, bitmap: null, width: 0, height: 0, stamp: null, fileSize: null, shapes: [], kept: 0, readOnly: error, error,
       selected: null, undo: [], redo: [], save: 'saved', loading: false, ask: null, hidden: [], flags: {}, instance: null, nextKey: null,
+      mask: null, maskStamp: null, maskReadOnly: error,
     });
+    notifyMaskDirty(null);
   }
 }
 
 /** The previous (-1) or next (+1) image, counted from the one being opened if a load is still running. */
 export const step = (delta: number) => openAt((target ?? state.index) + delta);
 
-/** Drops unsaved edits and reads the image and its label file again (after a save still running). */
+/** Drops unsaved edits and reads the image, its label file, semantic.json and mask again. */
 export async function reload() {
   while (saving) await saving;
-  version = savedVersion;
+  vectorVersion = savedVectorVersion;
+  maskVersion = savedMaskVersion;
+  const folder = state.folder;
+  if (folder) {
+    try {
+      const res = await bridge.semantic.readSchema(folder.id);
+      if (state.folder?.id === folder.id) {
+        const semanticSchema = res.schema ?? null;
+        const semanticSchemaError = res.error ? errorKey(res.error, 'SEMANTIC_SCHEMA_INVALID') : null;
+        const keepActive =
+          state.activeMaskClass === IGNORE_ID ||
+          state.activeMaskClass === BACKGROUND_ID ||
+          !!semanticSchema?.classes.some((c) => c.id === state.activeMaskClass);
+        set({
+          semanticSchema,
+          semanticSchemaError,
+          activeMaskClass: keepActive ? state.activeMaskClass : (semanticSchema?.classes[0]?.id ?? BACKGROUND_ID),
+        });
+      }
+    } catch {
+      // ignore if folder changed
+    }
+  }
   return openAt(state.index, true);
 }
 
 // Closing the window saves pending edits first, then closes it. After a failed save (shown on screen) the next
 // close discards them.
 addEventListener('beforeunload', (e) => {
-  if (version === savedVersion || state.save === 'error') return;
+  if (!hasUnsaved() || state.save === 'error') return;
   e.preventDefault();
   e.returnValue = false; // Electron cancels the close without asking
   void saveNow().then((ok) => ok && close());
 });
 
-function edit(next: Snap, patch: Partial<State> = {}) {
+function editVector(next: Snap, patch: Partial<State> = {}) {
   set({ shapes: next.shapes, flags: next.flags, save: 'dirty', ...patch });
-  version++;
+  vectorVersion++;
   scheduleSave();
 }
 
 const editable = () => !state.readOnly && !!state.bitmap && !state.loading;
+export const maskEditable = () => !state.maskReadOnly && !!state.bitmap && !!state.mask && !state.loading;
 const snap = (): Snap => ({ shapes: state.shapes, flags: state.flags });
+
+const pushHistory = (entry: HistoryEntry) =>
+  trimUndoStack([...state.undo, entry], UNDO_MAX_STEPS, UNDO_MAX_BYTES, entryBytes);
 
 /** Replaces the shapes (and the image classes) as one undoable step. */
 export function commit(shapes: Shape[], selected = state.selected, flags = state.flags) {
   if (!editable()) return;
-  edit({ shapes, flags }, { selected, undo: [...state.undo, snap()].slice(-UNDO_LIMIT), redo: [] });
+  const before = snap();
+  const after: Snap = { shapes, flags };
+  editVector(after, { selected, undo: pushHistory({ kind: 'vector', before, after }), redo: [] });
+}
+
+/** Records a completed semantic mask patch into the shared undo stack and schedules autosave. */
+export function commitMaskPatch(patch: MaskPatch) {
+  if (!maskEditable()) return;
+  maskVersion++;
+  set({ undo: pushHistory({ kind: 'mask', patch }), redo: [], save: 'dirty' });
+  scheduleSave();
 }
 
 const add = (kind: Kind, label: string, points: Point[], group: number | null = null, difficult = false) => {
@@ -290,26 +472,58 @@ export function answer(name: string) {
 
 export const cancelAsk = () => set({ ask: null });
 
+export function canUndo(st = state) {
+  const top = st.undo.at(-1);
+  if (!top || !st.bitmap || st.loading) return false;
+  return top.kind === 'mask' ? !st.maskReadOnly && !!st.mask : !st.readOnly;
+}
+
+export function canRedo(st = state) {
+  const top = st.redo.at(-1);
+  if (!top || !st.bitmap || st.loading) return false;
+  return top.kind === 'mask' ? !st.maskReadOnly && !!st.mask : !st.readOnly;
+}
+
 export function undo() {
-  const prev = state.undo.at(-1);
-  if (!prev || !editable()) return;
-  edit(prev, {
-    undo: state.undo.slice(0, -1),
-    redo: [...state.redo, snap()],
-    selected: null,
-    ...resolveInstance(prev.shapes, state.schema, state.instance, null),
-  });
+  const entry = state.undo.at(-1);
+  if (!entry) return;
+  if (entry.kind === 'vector') {
+    if (!editable()) return;
+    editVector(entry.before, {
+      undo: state.undo.slice(0, -1),
+      redo: [...state.redo, entry],
+      selected: null,
+      ...resolveInstance(entry.before.shapes, state.schema, state.instance, null),
+    });
+  } else {
+    if (!maskEditable() || !state.mask) return;
+    const dirty = applyPatch(state.mask, state.width, entry.patch, 'undo');
+    maskVersion++;
+    set({ undo: state.undo.slice(0, -1), redo: [...state.redo, entry], save: 'dirty' });
+    notifyMaskDirty(dirty);
+    scheduleSave();
+  }
 }
 
 export function redo() {
-  const next = state.redo.at(-1);
-  if (!next || !editable()) return;
-  edit(next, {
-    redo: state.redo.slice(0, -1),
-    undo: [...state.undo, snap()],
-    selected: null,
-    ...resolveInstance(next.shapes, state.schema, state.instance, null),
-  });
+  const entry = state.redo.at(-1);
+  if (!entry) return;
+  if (entry.kind === 'vector') {
+    if (!editable()) return;
+    editVector(entry.after, {
+      redo: state.redo.slice(0, -1),
+      undo: pushHistory(entry),
+      selected: null,
+      ...resolveInstance(entry.after.shapes, state.schema, state.instance, null),
+    });
+  } else {
+    if (!maskEditable() || !state.mask) return;
+    const dirty = applyPatch(state.mask, state.width, entry.patch, 'redo');
+    maskVersion++;
+    set({ redo: state.redo.slice(0, -1), undo: pushHistory(entry), save: 'dirty' });
+    notifyMaskDirty(dirty);
+    scheduleSave();
+  }
 }
 
 /** Selects a shape; its box or one of its keypoints makes a keypoint instance the active one (NEXT starts over
@@ -368,9 +582,14 @@ function adjust(shape: Shape, next: Shape) {
   if (next.points.every((p, i) => p[0] === shape.points[i][0] && p[1] === shape.points[i][1])) return;
   const shapes = state.shapes.map((s) => (s === shape ? next : s));
   const now = Date.now();
-  if (nudged.id === shape.id && nudged.version === version && now - nudged.time < 1000) edit({ shapes, flags: state.flags });
-  else commit(shapes);
-  nudged = { id: shape.id, version, time: now };
+  const top = state.undo.at(-1);
+  if (nudged.id === shape.id && nudged.version === vectorVersion && now - nudged.time < 1000 && top?.kind === 'vector') {
+    const after: Snap = { shapes, flags: state.flags };
+    editVector(after, { undo: [...state.undo.slice(0, -1), { ...top, after }] });
+  } else {
+    commit(shapes);
+  }
+  nudged = { id: shape.id, version: vectorVersion, time: now };
 }
 
 /** Arrow keys: moves the selected shape, stopped at the image border. */
@@ -439,6 +658,125 @@ export function setSingleClass(singleClass: boolean) {
   localStorage.setItem('image2d.singleClass', singleClass ? '1' : '0');
   set({ singleClass });
 }
+
+// --- Semantic segmentation controls ---
+
+export function selectMaskClass(id: number) {
+  if (
+    id === BACKGROUND_ID ||
+    id === IGNORE_ID ||
+    state.semanticSchema?.classes.some((c) => c.id === id)
+  ) {
+    set({ activeMaskClass: id });
+  }
+}
+
+export function setBrushRadius(radius: number) {
+  const r = clampRadius(radius);
+  localStorage.setItem('image2d.brushRadius', String(r));
+  set({ brushRadius: r });
+}
+
+export function stepBrushRadius(dir: -1 | 1) {
+  const r = state.brushRadius;
+  const delta = r < 10 || (r === 10 && dir < 0) ? 1 : r < 30 || (r === 30 && dir < 0) ? 2 : r < 80 || (r === 80 && dir < 0) ? 5 : 10;
+  setBrushRadius(r + dir * delta);
+}
+
+export function setBrushShape(brushShape: BrushShape) {
+  localStorage.setItem('image2d.brushShape', brushShape);
+  set({ brushShape });
+}
+
+export function setMaskOpacity(opacity: number) {
+  const v = Math.max(0, Math.min(100, Math.round(opacity)));
+  localStorage.setItem('image2d.maskOpacity', String(v));
+  set({ maskOpacity: v });
+}
+
+export const toggleMaskVisible = () => set({ maskVisible: !state.maskVisible });
+export const togglePreserveMask = () => set({ preserveMask: !state.preserveMask });
+export const setPreserveMask = (preserveMask: boolean) => set({ preserveMask });
+
+/** Adds a class to `<folder>/semantic.json` (creating the file on the first class) and selects it. */
+export async function addSemanticClass(rawName: string, rawColor?: string) {
+  const { folder, semanticSchema, semanticSchemaError } = state;
+  if (!folder || semanticSchemaError) return;
+  const name = rawName.trim();
+  if (!name || name.length > MAX_NAME) return;
+  const existing = semanticSchema?.classes ?? [];
+  if (existing.length >= MAX_SEMANTIC_CLASSES) return;
+  const dup = existing.find((c) => c.name === name);
+  if (dup) return set({ activeMaskClass: dup.id });
+
+  const usedIds = new Set(existing.map((c) => c.id));
+  let id = 1;
+  while (id <= MAX_SEMANTIC_CLASSES && usedIds.has(id)) id++;
+  if (id > MAX_SEMANTIC_CLASSES) return;
+
+  const color = rawColor && /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : nextSemanticColor(existing);
+  const next: SemanticSchema = { schemaVersion: 1, classes: [...existing, { id, name, color }] };
+  try {
+    const saved = await bridge.semantic.saveSchema(folder.id, next);
+    if (state.folder?.id !== folder.id) return;
+    set({
+      semanticSchema: saved,
+      semanticSchemaError: null,
+      activeMaskClass: id,
+      folder: { ...state.folder, semanticSchema: saved, semanticSchemaError: undefined },
+    });
+    notifyMaskDirty(null);
+  } catch (err) {
+    if (state.folder?.id !== folder.id) return;
+    set({ semanticSchemaError: errorKey(err, 'SEMANTIC_SCHEMA_SAVE_FAILED') });
+  }
+}
+
+/** Updates a semantic class's color in `<folder>/semantic.json` and redraws the mask LUT. */
+export async function setSemanticClassColor(id: number, rawColor: string) {
+  const { folder, semanticSchema, semanticSchemaError } = state;
+  if (!folder || !semanticSchema || semanticSchemaError || !/^#[0-9a-fA-F]{6}$/.test(rawColor)) return;
+  const color = rawColor.toLowerCase();
+  const target = semanticSchema.classes.find((c) => c.id === id);
+  if (!target || target.color === color) return;
+  const next: SemanticSchema = {
+    schemaVersion: 1,
+    classes: semanticSchema.classes.map((c) => (c.id === id ? { ...c, color } : c)),
+  };
+  try {
+    const saved = await bridge.semantic.saveSchema(folder.id, next);
+    if (state.folder?.id !== folder.id) return;
+    set({
+      semanticSchema: saved,
+      folder: { ...state.folder, semanticSchema: saved },
+    });
+    notifyMaskDirty(null);
+  } catch (err) {
+    if (state.folder?.id !== folder.id) return;
+    set({ semanticSchemaError: errorKey(err, 'SEMANTIC_SCHEMA_SAVE_FAILED') });
+  }
+}
+
+/** Exports all readable masks of the folder (masks PNG, classes.json, coco_rle.json, yolo-seg). */
+export async function exportSemanticMasks() {
+  const { folder, maskExport } = state;
+  if (!folder || maskExport.busy) return;
+  if (!(await saveNow())) return;
+  set({ maskExport: { busy: true, result: null, error: null } });
+  try {
+    const result = await bridge.semantic.export(folder.id);
+    if (state.folder?.id !== folder.id) return;
+    set({ maskExport: { busy: false, result, error: null } });
+  } catch (err) {
+    if (state.folder?.id !== folder.id) return;
+    set({ maskExport: { busy: false, result: null, error: errorKey(err, 'SEMANTIC_EXPORT_FAILED') } });
+  }
+}
+
+export const openSemanticExport = () => void bridge.semantic.openOutput();
+export const clearMaskExport = () => set({ maskExport: { busy: false, result: null, error: null } });
+
+// --- Keypoints ---
 
 export type ActiveInstance = { box: Shape; def: KeypointSchema['classes'][string]; points: Map<string, Shape> };
 

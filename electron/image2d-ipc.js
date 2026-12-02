@@ -5,16 +5,22 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createSchema, readSchema } from './keypoints.js';
 import { checkEdit, listImages, readLabels, writeLabels } from './labelme.js';
+import { readSemanticSchema } from './semantic.js';
 
 /**
  * `bases`: per image index, the shapes as read when the page last opened it; a save's `src` points into these
  * (labelme.js writeLabels). Only the latest opens are kept: the page saves only the image it shows.
- * `dir`: the folder itself, for its keypoint schema (keypoints.js).
+ * `dir`: the folder itself, for its keypoint and semantic schemas.
  * @type {{ id: number, dir: string, images: Awaited<ReturnType<typeof listImages>>['images'], bases: Map<number, unknown[]> } | null}
  */
 let folder = null;
 let nextId = 1;
 const MAX_BASES = 32;
+
+/** Shares the currently open 2D folder with semantic-ipc.js without duplicating the image list. @param {unknown} folderId */
+export function getOpenFolder(folderId) {
+  return folder && folderId === folder.id ? folder : null;
+}
 
 /** @param {unknown} request */
 function imageAt(request) {
@@ -35,17 +41,24 @@ export function registerImage2dHandlers() {
     const { images, truncated } = await listImages(dir);
     if (images.length === 0) throw new Error('IMAGE2D_NO_IMAGES');
     folder = { id: nextId++, dir, images, bases: new Map() };
-    // A missing keypoints.json is no schema; an invalid one is reported and the editor works on without it.
-    const keypoints = await readSchema(dir).then(
-      (schema) => ({ schema }),
-      (/** @type {Error} */ err) => ({ schema: null, schemaError: err.message }),
-    );
+    // Missing schemas are not errors; invalid ones are reported and the editor works on accordingly.
+    const [keypoints, semantic] = await Promise.all([
+      readSchema(dir).then(
+        (schema) => ({ schema }),
+        (/** @type {Error} */ err) => ({ schema: null, schemaError: err.message }),
+      ),
+      readSemanticSchema(dir).then(
+        (semanticSchema) => ({ semanticSchema }),
+        (/** @type {Error} */ err) => ({ semanticSchema: null, semanticSchemaError: err.message }),
+      ),
+    ]);
     return {
       id: folder.id,
       name: path.basename(dir) || dir,
-      images: images.map(({ rel, labeled, shared }) => ({ name: rel, labeled, shared })),
+      images: images.map(({ rel, labeled, masked, shared }) => ({ name: rel, labeled, masked, shared })),
       truncated,
       ...keypoints,
+      ...semantic,
     };
   });
 

@@ -10,4 +10,5 @@ export const SCREENS: Partial<Record<string, LazyExoticComponent<ComponentType<S
   'image-2d': lazy(() => import('./modules/image-2d/Screen.tsx')),
   'data-prep': lazy(() => import('./modules/data-prep/Screen.tsx')),
   'audio': lazy(() => import('./modules/audio/Screen.tsx')),
+  'text-multimodal': lazy(() => import('./modules/text-multimodal/Screen.tsx')),
 };
