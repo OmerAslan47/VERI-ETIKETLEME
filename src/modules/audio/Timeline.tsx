@@ -15,10 +15,10 @@ const ROW = 24;
 const MAX_TRACK_PX = 30_000_000; // below Chromium's largest element width
 const MAX_SPECTRUM_SEC = 600;
 
-// The design tokens of styles.css, resolved per theme (a canvas cannot read light-dark()).
+// Mirrors styles.css tokens per theme (a canvas cannot read light-dark()).
 const COLORS = {
-  light: { bg: '#ffffff', alt: '#f3f1ea', grid: '#e3dfd4', text: '#1f1e1d', muted: '#66645d', wave: '#9e4528', head: '#a3261b' },
-  dark: { bg: '#30302e', alt: '#2a2a28', grid: '#3e3d39', text: '#f0eee6', muted: '#a8a59b', wave: '#e58a6b', head: '#ff8a7a' },
+  light: { bg: '#ffffff', alt: '#f3f5f7', grid: '#d3d9e0', text: '#141a21', muted: '#4f5b67', wave: '#146c43', head: '#b42318' },
+  dark: { bg: '#21262c', alt: '#1b1f24', grid: '#343b44', text: '#e8ecf1', muted: '#a1acb8', wave: '#5ad19a', head: '#ff8b7e' },
 };
 const FONT = '12px "Segoe UI", system-ui, sans-serif';
 

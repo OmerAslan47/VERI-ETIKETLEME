@@ -2,20 +2,20 @@
    first frame before any script runs is right; prefs.ts then sets [data-theme] to the saved or system theme. */
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#faf9f5, #262624);
-  --sidebar: light-dark(#f3f1ea, #1f1e1d);
-  --surface: light-dark(#ffffff, #30302e);
-  --border: light-dark(#e3dfd4, #3e3d39);
-  --control-border: light-dark(#8c887d, #85827a);
-  --text: light-dark(#1f1e1d, #f0eee6);
-  --muted: light-dark(#66645d, #a8a59b);
-  --accent: light-dark(#9e4528, #e58a6b);
-  --accent-soft: light-dark(#f6e4dc, #3d2c25);
-  --hover: light-dark(#e9e6dc, #33322f);
-  --danger: light-dark(#a3261b, #ff8a7a);
+  --bg: light-dark(#f3f5f7, #15181c);
+  --sidebar: light-dark(#e8ecf0, #1b1f24);
+  --surface: light-dark(#ffffff, #21262c);
+  --border: light-dark(#d3d9e0, #343b44);
+  --control-border: light-dark(#78838f, #7f8a96);
+  --text: light-dark(#141a21, #e8ecf1);
+  --muted: light-dark(#4f5b67, #a1acb8);
+  --accent: light-dark(#146c43, #5ad19a);
+  --accent-soft: light-dark(#e1f3e8, #173528);
+  --hover: light-dark(#e2e7ec, #2a3037);
+  --danger: light-dark(#b42318, #ff8b7e);
   --radius: 10px;
   --sans: 'Segoe UI', system-ui, sans-serif;
-  --serif: Georgia, 'Times New Roman', var(--sans);
+  --display: 'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
 }
 
 :root[data-theme='light'] {
@@ -27,18 +27,18 @@
 }
 
 /* System fonts per script: Windows first, then macOS and Linux fallbacks. Headings use the same font
-   (Georgia has no CJK, Devanagari or Arabic glyphs). */
+   (Bahnschrift has no CJK, Devanagari or Arabic glyphs). */
 :lang(zh) {
   --sans: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
-  --serif: var(--sans);
+  --display: var(--sans);
 }
 :lang(hi) {
   --sans: 'Nirmala UI', 'Noto Sans Devanagari', sans-serif;
-  --serif: var(--sans);
+  --display: var(--sans);
 }
 :lang(ar) {
   --sans: 'Segoe UI', Tahoma, 'Noto Sans Arabic', sans-serif;
-  --serif: var(--sans);
+  --display: var(--sans);
 }
 
 * {
@@ -67,6 +67,8 @@ body {
   display: grid;
   grid-template-columns: 272px minmax(0, 1fr);
   height: 100%;
+  /* The sidebar and content scroll themselves; the 6px entrance offset must not give the page a scrollbar. */
+  overflow: clip;
 }
 
 /* Sidebar: brand, menu grouped by category, controls at the bottom. */
@@ -81,14 +83,28 @@ body {
 }
 
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin: 4px 8px 8px;
-  font: 22px/1.25 var(--serif);
+  font: 600 20px/1.2 var(--display);
+  letter-spacing: -0.01em;
+}
+
+.brand-mark {
+  display: block;
+  flex: none;
+}
+
+.brand-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .sidebar h2 {
   margin: 16px 10px 4px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -98,6 +114,7 @@ body {
   gap: 10px;
   min-height: 44px;
   padding: 8px 10px;
+  border-inline-start: 3px solid transparent;
   border-radius: 8px;
   color: var(--text);
   text-decoration: none;
@@ -109,6 +126,7 @@ body {
 }
 
 .sidebar nav a[aria-current='page'] {
+  border-inline-start-color: var(--accent);
   background: var(--accent-soft);
   font-weight: 600;
 }
@@ -143,11 +161,19 @@ button {
   cursor: pointer;
 }
 
+button:where(:hover:not(:disabled)) {
+  background: var(--hover);
+}
+
 button.primary {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--bg);
   font-weight: 600;
+}
+
+button.primary:where(:hover:not(:disabled)) {
+  filter: brightness(1.08);
 }
 
 :disabled {
@@ -179,7 +205,8 @@ button.primary {
 
 .screen h1 {
   margin: 16px 0 8px;
-  font: 34px/1.2 var(--serif);
+  font: 600 30px/1.15 var(--display);
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
@@ -473,7 +500,8 @@ button.primary {
 
 .editor-head h1 {
   margin: 0;
-  font: 20px/1.2 var(--serif);
+  font: 600 20px/1.2 var(--display);
+  letter-spacing: -0.01em;
 }
 
 .editor-file {
@@ -1157,4 +1185,270 @@ button.primary {
 
 .audio-files {
   flex: 1;
+}
+
+/* Opening splash: marking-desk bounding box choreography (LTR geometry inside the stage). */
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+
+.splash-stage {
+  position: relative;
+  inline-size: 240px;
+  block-size: 150px;
+  direction: ltr;
+}
+
+.splash-svg {
+  display: block;
+}
+
+.splash-cross-x,
+.splash-cross-y {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+.splash-box {
+  fill: var(--accent);
+  fill-opacity: 0;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+}
+
+.splash-handle {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.splash-tag {
+  position: absolute;
+  inset-inline-start: 40px;
+  inset-block-end: 108px;
+  padding-block: 2px;
+  padding-inline: 10px;
+  border-start-start-radius: 4px;
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
+  border-end-start-radius: 0;
+  background: var(--accent);
+  color: var(--bg);
+  font: 600 18px/1.2 var(--display);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+/* Motion: disabled entirely under prefers-reduced-motion: reduce. */
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar nav a {
+    transition: background-color 120ms ease;
+  }
+
+  select,
+  button,
+  input {
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease;
+  }
+
+  main.content > * {
+    animation: screen-in 160ms ease-out;
+  }
+
+  .app-waiting .sidebar,
+  .app-waiting .content {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  .app-enter .sidebar {
+    animation: shell-in 380ms ease-out backwards;
+  }
+
+  .app-enter .content {
+    animation: shell-in 380ms ease-out 80ms backwards;
+  }
+
+  .splash-leave {
+    animation: splash-out 300ms ease-out forwards;
+    pointer-events: none;
+  }
+
+  .splash-skip {
+    animation: splash-out 150ms ease-out forwards;
+    pointer-events: none;
+  }
+
+  .splash-cross-x {
+    animation:
+      splash-cross-fade 780ms linear both,
+      splash-cross-move-x 500ms cubic-bezier(0.6, 0, 0.2, 1) 120ms both;
+  }
+
+  .splash-cross-y {
+    animation:
+      splash-cross-fade 780ms linear both,
+      splash-cross-move-y 500ms cubic-bezier(0.6, 0, 0.2, 1) 120ms both;
+  }
+
+  .splash-box {
+    animation:
+      splash-box-show 1ms steps(1, end) 120ms both,
+      splash-box-draw 500ms cubic-bezier(0.6, 0, 0.2, 1) 120ms both,
+      splash-box-solid 1ms steps(1, end) 620ms both,
+      splash-box-fill 250ms ease-out 620ms forwards;
+  }
+
+  .splash-handle {
+    animation: splash-handle-pop 100ms cubic-bezier(0.3, 1.6, 0.5, 1) both;
+  }
+
+  .splash-h1 {
+    animation-delay: 650ms;
+  }
+
+  .splash-h2 {
+    animation-delay: 700ms;
+  }
+
+  .splash-h3 {
+    animation-delay: 750ms;
+  }
+
+  .splash-h4 {
+    animation-delay: 800ms;
+  }
+
+  .splash-tag {
+    animation: splash-tag-reveal 300ms cubic-bezier(0.2, 0, 0, 1) 850ms both;
+  }
+
+  @keyframes screen-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes shell-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes splash-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+
+  @keyframes splash-cross-fade {
+    0% {
+      opacity: 0;
+    }
+    15.4% {
+      opacity: 1;
+    }
+    79.5% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes splash-cross-move-x {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(160px);
+    }
+  }
+
+  @keyframes splash-cross-move-y {
+    from {
+      transform: translateY(0);
+    }
+    to {
+      transform: translateY(84px);
+    }
+  }
+
+  @keyframes splash-box-show {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes splash-box-draw {
+    from {
+      width: 0px;
+      height: 0px;
+    }
+    to {
+      width: 160px;
+      height: 84px;
+    }
+  }
+
+  @keyframes splash-box-solid {
+    from {
+      stroke-dasharray: 6 4;
+    }
+    to {
+      stroke-dasharray: none;
+    }
+  }
+
+  @keyframes splash-box-fill {
+    from {
+      fill-opacity: 0.14;
+    }
+    to {
+      fill-opacity: 0.06;
+    }
+  }
+
+  @keyframes splash-handle-pop {
+    from {
+      transform: scale(0);
+    }
+    to {
+      transform: scale(1);
+    }
+  }
+
+  @keyframes splash-tag-reveal {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0 0 0 0);
+    }
+  }
 }
