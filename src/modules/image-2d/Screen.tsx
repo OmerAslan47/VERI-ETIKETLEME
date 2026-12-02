@@ -9,7 +9,7 @@ import LabelDialog from './LabelDialog.tsx';
 import manifest from './index.ts';
 import * as store from './store.ts';
 
-const KEYS = ['tools', 'polygon', 'rotation', 'edit', 'labels', 'classes', 'view', 'nav', 'clipboard'] as const;
+const KEYS = ['tools', 'polygon', 'rotation', 'keypoint', 'edit', 'labels', 'classes', 'view', 'nav', 'clipboard'] as const;
 const ROW = 32; // px, one row of the image list
 
 type ToolProps = { icon: IconName; label: string; keys?: string; onClick: () => void; disabled?: boolean; pressed?: boolean };
@@ -117,6 +117,9 @@ export default function Screen({ t, lang }: ScreenProps) {
   const canEdit = canDraw && s.selected !== null;
   // Radios only when single-class mode is on and at most one class is on, so multi-class files show all true flags.
   const asRadio = s.singleClass && s.classes.filter((name) => store.isOn(s.flags, name)).length <= 1;
+  const activeInst = store.activeInstance(s);
+  const canCreateSchema =
+    !s.schema && s.schemaError !== 'screen.image-2d.error.KEYPOINTS_INVALID' && s.schemaError !== 'screen.image-2d.error.KEYPOINTS_EXISTS';
   const counts = new Map<string, number>();
   for (const shape of s.shapes) counts.set(shape.label, (counts.get(shape.label) ?? 0) + 1);
 
@@ -275,6 +278,80 @@ export default function Screen({ t, lang }: ScreenProps) {
             </label>
           </section>
 
+          <section className="dock dock-keypoints">
+            <h2>{t('screen.image-2d.kp.title')}</h2>
+            {!s.schema ? (
+              <>
+                {s.schemaError && (
+                  <p className="hint error" role="alert">
+                    {t(s.schemaError)}
+                  </p>
+                )}
+                {canCreateSchema && (
+                  <>
+                    <p className="hint">{t('screen.image-2d.kp.noSchema')}</p>
+                    <button
+                      type="button"
+                      className="dock-action"
+                      disabled={!s.folder || s.loading}
+                      onClick={() => void store.createKeypointSchema()}
+                    >
+                      {t('screen.image-2d.kp.create')}
+                    </button>
+                  </>
+                )}
+              </>
+            ) : !activeInst ? (
+              <>
+                <p className="hint">{t('screen.image-2d.kp.hint')}</p>
+                <ul className="dock-list">
+                  {Object.entries(s.schema.classes).map(([cls, def]) => (
+                    <li key={cls} className="kp-class-row">
+                      <span className="swatch" style={{ background: labelColor(cls) }} aria-hidden="true" />
+                      <span className="editor-name">{cls}</span>
+                      <span className="editor-count">{fill(t('screen.image-2d.kp.count'), { count: num(def.keypoints.length) })}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <>
+                <p className="kp-instance">
+                  <span className="swatch" style={{ background: labelColor(activeInst.box.label) }} aria-hidden="true" />
+                  <span className="editor-name">
+                    {fill(t('screen.image-2d.kp.instance'), { class: activeInst.box.label, group: num(activeInst.box.group!) })}
+                  </span>
+                </p>
+                <ul className="dock-list">
+                  {activeInst.def.keypoints.map((kpName) => {
+                    const pt = activeInst.points.get(kpName);
+                    const kpState = pt ? (pt.difficult ? 'occluded' : 'placed') : 'missing';
+                    const mark = kpState === 'placed' ? '●' : kpState === 'occluded' ? '○' : '·';
+                    return (
+                      <li key={kpName}>
+                        <button
+                          type="button"
+                          className="editor-item kp-row"
+                          data-keypoint={kpName}
+                          data-state={kpState}
+                          aria-current={s.nextKey === kpName ? 'true' : undefined}
+                          aria-pressed={pt && pt.id === s.selected ? 'true' : undefined}
+                          onClick={() => store.chooseKeypoint(kpName)}
+                        >
+                          <span className="kp-mark" aria-hidden="true">
+                            {mark}
+                          </span>
+                          <span className="editor-name">{kpName}</span>
+                          <span className="editor-count">{t(`screen.image-2d.kp.${kpState}`)}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </section>
+
           <section className="dock">
             <h2>{fill(t('screen.image-2d.shapes'), { count: num(s.shapes.length) })}</h2>
             <ul className="dock-list">
@@ -371,7 +448,7 @@ export default function Screen({ t, lang }: ScreenProps) {
           ))}
         </ul>
       </details>
-      <PlannedSlots manifest={manifest} t={t} ready={['classification', 'bbox', 'polygon', 'obb']} />
+      <PlannedSlots manifest={manifest} t={t} ready={['classification', 'bbox', 'polygon', 'obb', 'keypoint']} />
       <LabelDialog t={t} lang={lang} />
     </article>
   );

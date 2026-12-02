@@ -32,9 +32,9 @@ import {
 } from './geometry.ts';
 
 const rect = (id: number, x0: number, y0: number, x1: number, y1: number): Shape => ({
-  id, src: null, kind: 'rectangle', label: 'a', points: [[x0, y0], [x1, y1]],
+  id, src: null, group: null, difficult: false, kind: 'rectangle', label: 'a', points: [[x0, y0], [x1, y1]],
 });
-const tri: Shape = { id: 9, src: null, kind: 'polygon', label: 'b', points: [[0, 0], [10, 0], [0, 10]] };
+const tri: Shape = { id: 9, src: null, group: null, difficult: false, kind: 'polygon', label: 'b', points: [[0, 0], [10, 0], [0, 10]] };
 
 test('rectangles are kept as min and max corners', () => {
   assert.deepEqual(rectFrom([10, 2], [3, 8]), [[3, 2], [10, 8]]);
@@ -122,7 +122,7 @@ test('pasting keeps shapes inside a smaller image and drops what falls outside',
   assert.equal(pasteInside({ ...tri, points: [[60, 0], [70, 0], [60, 10]] }, 50, 50), null);
 });
 
-const rot = (points: Point[]): Shape => ({ id: 7, src: null, kind: 'rotation', label: 'r', points });
+const rot = (points: Point[]): Shape => ({ id: 7, src: null, group: null, difficult: false, kind: 'rotation', label: 'r', points });
 const nearPts = (a: Point[] | null, b: Point[]) => {
   assert.ok(a && a.length === b.length && a.every((p, i) => Math.abs(p[0] - b[i][0]) < 1e-9 && Math.abs(p[1] - b[i][1]) < 1e-9), `${JSON.stringify(a)} != ${JSON.stringify(b)}`);
 };
@@ -211,7 +211,7 @@ test('degrees rounds to 0.1° before modulo so a full turn shows 0, never 360', 
 });
 
 test('point shapes: corners, contains false, move, moveCorner, pasteInside, insertPoint/removePoint', () => {
-  const pt = (x: number, y: number): Shape => ({ id: 12, src: null, kind: 'point', label: 'k', points: [[x, y]] });
+  const pt = (x: number, y: number): Shape => ({ id: 12, src: null, group: null, difficult: false, kind: 'point', label: 'k', points: [[x, y]] });
   const p = pt(15, 25);
   assert.deepEqual(corners(p), [[15, 25]]);
   assert.equal(contains(p, [15, 25]), false);

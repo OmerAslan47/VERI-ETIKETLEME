@@ -1,6 +1,6 @@
 // State of the 2D editor. It lives outside the components, so leaving the screen keeps the open folder,
 // the image, the undo history and a pending save (which still runs).
-import { bridge, type ImageFolder } from '../../bridge.ts';
+import { bridge, type ImageFolder, type KeypointSchema } from '../../bridge.ts';
 import type { Key } from '../../i18n/index.ts';
 import { insideImage, moveShape, obbFrom, obbPoints, pasteInside, rotateShape, type Kind, type Point, type Shape } from './geometry.ts';
 
@@ -49,11 +49,19 @@ export type State = {
   showTexts: boolean;
   /** New shapes take the active label without the dialog. */
   autoLabel: boolean;
+  /** The folder's keypoint schema (keypoints.json), and why it could not be read or created. */
+  schema: KeypointSchema | null;
+  schemaError: Key | null;
+  /** Group of the active keypoint instance: set by selecting its box or one of its keypoints. */
+  instance: number | null;
+  /** The keypoint chosen in the dock (or by N) to place next; null or placed: the first missing one. */
+  nextKey: string | null;
 };
 
 const ERRORS = [
   'IMAGE2D_NO_IMAGES', 'IMAGE2D_FOLDER_UNREADABLE', 'IMAGE2D_UNREADABLE',
   'LABEL_INVALID', 'LABEL_UNREADABLE', 'LABEL_CONFLICT', 'LABEL_SHARED', 'LABEL_SAVE_FAILED',
+  'KEYPOINTS_INVALID', 'KEYPOINTS_EXISTS', 'KEYPOINTS_SAVE_FAILED',
 ];
 // IPC errors arrive as "Error invoking remote method …: Error: CODE".
 const errorKey = (err: unknown, fallback: string) =>
@@ -62,7 +70,7 @@ const errorKey = (err: unknown, fallback: string) =>
 let state: State = {
   folder: null, index: 0, bitmap: null, width: 0, height: 0, stamp: null, fileSize: null, shapes: [], kept: 0,
   readOnly: null, selected: null, tool: 'select', labels: [], active: null, save: 'saved', error: null, loading: false,
-  undo: [], redo: [], ask: null, hidden: [], classes: [], flags: {},
+  undo: [], redo: [], ask: null, hidden: [], classes: [], flags: {}, schema: null, schemaError: null, instance: null, nextKey: null,
   showTexts: localStorage.getItem('image2d.showTexts') !== '0',
   autoLabel: localStorage.getItem('image2d.autoLabel') === '1',
   singleClass: localStorage.getItem('image2d.singleClass') !== '0',
@@ -110,7 +118,7 @@ async function writeOnce(): Promise<boolean> {
   set({ save: 'saving' });
   try {
     const result = await bridge.saveLabels(folder.id, index, {
-      stamp, width, height, shapes: shapes.map(({ src, kind, label, points }) => ({ src, kind, label, points })),
+      stamp, width, height, shapes: shapes.map(({ src, kind, label, points, group, difficult }) => ({ src, kind, label, points, group, difficult })),
       // Every known class, on or off, as LabelMe writes its flags; none while no class exists (the file's flags stay).
       flags: Object.fromEntries(classes.map((name) => [name, isOn(flags, name)])),
     });
@@ -146,7 +154,10 @@ export async function openFolder() {
   try {
     const folder = await bridge.pickImageFolder();
     if (!folder) return set({ loading: false });
-    set({ folder });
+    set({
+      folder, schema: folder.schema, instance: null, nextKey: null,
+      schemaError: folder.schemaError ? errorKey(folder.schemaError, 'KEYPOINTS_INVALID') : null,
+    });
     await openAt(0, true);
   } catch (err) {
     set({ loading: false, error: errorKey(err, 'IMAGE2D_FOLDER_UNREADABLE') });
@@ -193,7 +204,7 @@ export async function openAt(index: number, discard = false) {
       index, bitmap, width: bitmap.width, height: bitmap.height, stamp: labels?.stamp ?? null,
       fileSize: sized ? { width: labels.width!, height: labels.height! } : null,
       shapes, kept: labels?.kept ?? 0, readOnly, selected: null, undo: [], redo: [], save: 'saved', error: null, ask: null, hidden: [],
-      labels: names, active: state.active ?? names[0] ?? null, loading: false, classes, flags,
+      labels: names, active: state.active ?? names[0] ?? null, loading: false, classes, flags, instance: null, nextKey: null,
     });
   } catch (err) {
     bitmap?.close();
@@ -205,7 +216,7 @@ export async function openAt(index: number, discard = false) {
     state.bitmap?.close();
     set({
       index, bitmap: null, width: 0, height: 0, stamp: null, fileSize: null, shapes: [], kept: 0, readOnly: error, error,
-      selected: null, undo: [], redo: [], save: 'saved', loading: false, ask: null, hidden: [], flags: {},
+      selected: null, undo: [], redo: [], save: 'saved', loading: false, ask: null, hidden: [], flags: {}, instance: null, nextKey: null,
     });
   }
 }
@@ -244,10 +255,13 @@ export function commit(shapes: Shape[], selected = state.selected, flags = state
   edit({ shapes, flags }, { selected, undo: [...state.undo, snap()].slice(-UNDO_LIMIT), redo: [] });
 }
 
-const add = (kind: Kind, label: string, points: Point[]) => {
-  const shape: Shape = { id: ++shapeId, src: null, kind, label, points };
+const add = (kind: Kind, label: string, points: Point[], group: number | null = null, difficult = false) => {
+  if (!editable()) return;
+  // A box labelled with a schema class becomes a keypoint instance: it gets the next free group.
+  const shape: Shape = { id: ++shapeId, src: null, kind, label, points, group: group ?? newGroup(kind, label), difficult };
   if (!state.labels.includes(label)) set({ labels: [...state.labels, label] });
   commit([...state.shapes, shape], shape.id);
+  select(shape.id);
 };
 
 /** A shape just drawn: it takes the active label right away with auto label on, otherwise the dialog asks. */
@@ -271,7 +285,7 @@ export function answer(name: string) {
   if ('kind' in ask) return add(ask.kind, label, ask.points);
   if (!state.labels.includes(label)) set({ labels: [...state.labels, label] });
   const target = state.shapes.find((s) => s.id === ask.id);
-  if (target && target.label !== label) commit(state.shapes.map((s) => (s === target ? { ...s, label } : s)));
+  if (target && target.label !== label) relabel(target, label);
 }
 
 export const cancelAsk = () => set({ ask: null });
@@ -279,16 +293,32 @@ export const cancelAsk = () => set({ ask: null });
 export function undo() {
   const prev = state.undo.at(-1);
   if (!prev || !editable()) return;
-  edit(prev, { undo: state.undo.slice(0, -1), redo: [...state.redo, snap()], selected: null });
+  edit(prev, {
+    undo: state.undo.slice(0, -1),
+    redo: [...state.redo, snap()],
+    selected: null,
+    ...resolveInstance(prev.shapes, state.schema, state.instance, null),
+  });
 }
 
 export function redo() {
   const next = state.redo.at(-1);
   if (!next || !editable()) return;
-  edit(next, { redo: state.redo.slice(0, -1), undo: [...state.undo, snap()], selected: null });
+  edit(next, {
+    redo: state.redo.slice(0, -1),
+    undo: [...state.undo, snap()],
+    selected: null,
+    ...resolveInstance(next.shapes, state.schema, state.instance, null),
+  });
 }
 
-export const select = (selected: number | null) => set({ selected });
+/** Selects a shape; its box or one of its keypoints makes a keypoint instance the active one (NEXT starts over
+ * when the instance changes); any other shape, or none, leaves no active instance. */
+export function select(selected: number | null) {
+  const shape = state.shapes.find((s) => s.id === selected);
+  const group = shape ? instanceGroup(shape) : null;
+  set({ selected, ...resolveInstance(state.shapes, state.schema, group, group === state.instance ? state.nextKey : null) });
+}
 
 export function toggleHidden(id: number) {
   const hide = !state.hidden.includes(id);
@@ -310,10 +340,14 @@ export function setAutoLabel(autoLabel: boolean) {
 
 const selectedShape = () => state.shapes.find((s) => s.id === state.selected);
 
-/** Ctrl+D: a copy of the selected shape, shifted by (dx, dy) image px and stopped at the border. */
+const copyGroup = (shape: Shape) =>
+  shape.kind === 'point' || (shape.kind === 'rectangle' && schemaClass(state.schema, shape.label)) ? null : shape.group;
+
+/** Ctrl+D: a copy of the selected shape, shifted by (dx, dy) image px and stopped at the border. A copied instance
+ * box gets a new group, a copied keypoint none. */
 export function duplicate(dx: number, dy: number) {
   const shape = selectedShape();
-  if (shape) add(shape.kind, shape.label, moveShape(shape, dx, dy, state.width, state.height).points);
+  if (shape) add(shape.kind, shape.label, moveShape(shape, dx, dy, state.width, state.height).points, copyGroup(shape), shape.difficult);
 }
 
 export function copy() {
@@ -321,11 +355,12 @@ export function copy() {
   if (shape) clipboard = shape;
 }
 
-/** Ctrl+V: the copied shape at the same place, on this or another image (kept inside a smaller one). */
+/** Ctrl+V: the copied shape at the same place, on this or another image (kept inside a smaller one); groups as
+ * Ctrl+D. */
 export function paste() {
   if (!clipboard || !editable()) return;
   const points = pasteInside(clipboard, state.width, state.height);
-  if (points) add(clipboard.kind, clipboard.label, points);
+  if (points) add(clipboard.kind, clipboard.label, points, copyGroup(clipboard), clipboard.difficult);
 }
 
 /** Arrow and rotation keys: replaces the selected shape; presses less than a second apart make one undo step. */
@@ -356,14 +391,19 @@ export function rotateSelected(delta: number) {
 export const setTool = (tool: Tool) => set({ tool });
 
 export function deleteSelected() {
-  if (state.selected !== null) commit(state.shapes.filter((s) => s.id !== state.selected), null);
+  if (state.selected === null) return;
+  const removed = selectedShape();
+  const shapes = state.shapes.filter((s) => s.id !== state.selected);
+  commit(shapes, null);
+  const preferred = removed?.kind === 'point' && removed.group === state.instance ? removed.label : state.nextKey;
+  set(resolveInstance(shapes, state.schema, state.instance, preferred));
 }
 
 /** Makes `label` the label of new shapes; with a shape selected, relabels it too. */
 export function chooseLabel(label: string) {
   set({ active: label });
   const target = state.shapes.find((s) => s.id === state.selected);
-  if (target && target.label !== label) commit(state.shapes.map((s) => (s === target ? { ...s, label } : s)));
+  if (target && target.label !== label) relabel(target, label);
 }
 
 export function addLabel(name: string) {
@@ -398,4 +438,136 @@ export function addClass(name: string) {
 export function setSingleClass(singleClass: boolean) {
   localStorage.setItem('image2d.singleClass', singleClass ? '1' : '0');
   set({ singleClass });
+}
+
+export type ActiveInstance = { box: Shape; def: KeypointSchema['classes'][string]; points: Map<string, Shape> };
+
+/** Schema definition for `name` (own property only, so "constructor" never matches). */
+export const schemaClass = (schema: KeypointSchema | null, name: string) =>
+  schema && Object.hasOwn(schema.classes, name) ? schema.classes[name] : null;
+
+const nextFreeGroup = (shapes: Shape[]) => {
+  let max = -1;
+  for (const s of shapes) if (s.group !== null && s.group > max) max = s.group;
+  return max + 1;
+};
+
+const newGroup = (kind: Kind, label: string) =>
+  kind === 'rectangle' && schemaClass(state.schema, label) ? nextFreeGroup(state.shapes) : null;
+
+function instanceGroup(shape: Shape, shapes = state.shapes, schema = state.schema): number | null {
+  if (shape.group === null || !schema) return null;
+  if (shape.kind === 'rectangle' && schemaClass(schema, shape.label)) return shape.group;
+  if (shape.kind === 'point' && shapes.some((b) => b.kind === 'rectangle' && b.group === shape.group && schemaClass(schema, b.label)))
+    return shape.group;
+  return null;
+}
+
+function nextMissingAfter(keypoints: string[], placed: { has(k: string): boolean }, after: string | null): string | null {
+  const start = after === null ? -1 : keypoints.indexOf(after);
+  if (start < 0) return keypoints.find((k) => !placed.has(k)) ?? null;
+  for (let i = 1; i <= keypoints.length; i++) {
+    const k = keypoints[(start + i) % keypoints.length];
+    if (!placed.has(k)) return k;
+  }
+  return null;
+}
+
+function resolveInstance(
+  shapes: Shape[],
+  schema: KeypointSchema | null,
+  group: number | null,
+  preferredNext: string | null,
+): { instance: number | null; nextKey: string | null } {
+  if (group === null || !schema) return { instance: null, nextKey: null };
+  const box = shapes.find((s) => s.kind === 'rectangle' && s.group === group && schemaClass(schema, s.label));
+  if (!box) return { instance: null, nextKey: null };
+  const def = schemaClass(schema, box.label)!;
+  const placed = new Set(shapes.filter((s) => s.kind === 'point' && s.group === group && def.keypoints.includes(s.label)).map((s) => s.label));
+  const nextKey =
+    preferredNext !== null && def.keypoints.includes(preferredNext) && !placed.has(preferredNext)
+      ? preferredNext
+      : (def.keypoints.find((k) => !placed.has(k)) ?? null);
+  return { instance: group, nextKey };
+}
+
+function relabel(target: Shape, label: string) {
+  const group = target.group ?? newGroup(target.kind, label);
+  const shapes = state.shapes.map((s) => (s === target ? { ...s, label, group } : s));
+  commit(shapes);
+  const nextGroup = state.selected === target.id ? instanceGroup({ ...target, label, group }, shapes) : state.instance;
+  set(resolveInstance(shapes, state.schema, nextGroup, nextGroup === state.instance ? state.nextKey : null));
+}
+
+/** The active keypoint instance (its box, schema class and placed keypoints by name), or null. */
+export function activeInstance(st = state): ActiveInstance | null {
+  if (st.instance === null || !st.schema) return null;
+  const box = st.shapes.find((s) => s.kind === 'rectangle' && s.group === st.instance && schemaClass(st.schema, s.label));
+  if (!box) return null;
+  const def = schemaClass(st.schema, box.label)!;
+  const points = new Map<string, Shape>();
+  for (const s of st.shapes) {
+    if (s.kind === 'point' && s.group === box.group && def.keypoints.includes(s.label) && !points.has(s.label)) points.set(s.label, s);
+  }
+  return { box, def, points };
+}
+
+/** Places the active instance's NEXT keypoint with K-click (no label dialog); Shift sets difficult (occluded). */
+export function placeKeypoint(point: Point, difficult: boolean) {
+  if (!editable()) return;
+  const inst = activeInstance();
+  if (!inst) return;
+  const name =
+    state.nextKey && inst.def.keypoints.includes(state.nextKey) && !inst.points.has(state.nextKey)
+      ? state.nextKey
+      : (inst.def.keypoints.find((k) => !inst.points.has(k)) ?? null);
+  if (!name) return;
+  const shape: Shape = { id: ++shapeId, src: null, kind: 'point', label: name, points: [point], group: inst.box.group, difficult };
+  if (!state.labels.includes(name)) set({ labels: [...state.labels, name] });
+  const placed = new Set([...inst.points.keys(), name]);
+  const nextKey = nextMissingAfter(inst.def.keypoints, placed, name);
+  commit([...state.shapes, shape], shape.id);
+  set({ instance: inst.box.group, nextKey });
+}
+
+/** N: skips NEXT to the following missing keypoint of the active instance (wraps). */
+export function skipNextKeypoint() {
+  const inst = activeInstance();
+  if (!inst) return;
+  const cur =
+    state.nextKey && !inst.points.has(state.nextKey)
+      ? state.nextKey
+      : (inst.def.keypoints.find((k) => !inst.points.has(k)) ?? null);
+  if (!cur) return;
+  set({ nextKey: nextMissingAfter(inst.def.keypoints, inst.points, cur) });
+}
+
+/** Dock row click: a placed keypoint selects its point; a missing one becomes NEXT. */
+export function chooseKeypoint(name: string) {
+  const inst = activeInstance();
+  if (!inst || !inst.def.keypoints.includes(name)) return;
+  const existing = inst.points.get(name);
+  if (existing) select(existing.id);
+  else set({ nextKey: name });
+}
+
+/** H: toggles occluded (`difficult`) on the selected point (one undo step). */
+export function toggleDifficult() {
+  const shape = selectedShape();
+  if (shape?.kind !== 'point' || !editable()) return;
+  commit(state.shapes.map((s) => (s === shape ? { ...s, difficult: !s.difficult } : s)));
+}
+
+/** Writes the COCO-17 template keypoints.json into the open folder and activates it. */
+export async function createKeypointSchema() {
+  const { folder } = state;
+  if (!folder) return;
+  try {
+    const schema = await bridge.createKeypointSchema(folder.id);
+    if (state.folder?.id !== folder.id) return;
+    set({ schema, schemaError: null, folder: { ...state.folder, schema, schemaError: undefined } });
+  } catch (err) {
+    if (state.folder?.id !== folder.id) return;
+    set({ schemaError: errorKey(err, 'KEYPOINTS_SAVE_FAILED') });
+  }
 }

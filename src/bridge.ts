@@ -184,17 +184,29 @@ export interface ImageFolder {
   /** name: path relative to the folder ('/'); shared: another image writes the same label file (a.jpg, a.png). */
   images: { name: string; labeled: boolean; shared: boolean }[];
   truncated: boolean;
+  /** The folder's keypoints.json, validated (null: none or invalid); schemaError: its error code when invalid. */
+  schema: KeypointSchema | null;
+  schemaError?: string;
+}
+
+/** Keypoint skeleton schema (keypoints.json, electron/keypoints.js): per instance class its keypoint names and the
+ * skeleton edges between them. */
+export interface KeypointSchema {
+  classes: Record<string, { keypoints: string[]; skeleton: [string, string][] }>;
 }
 
 export type Point = [number, number];
 
 /** src: index of the shape in the label file (null: drawn here). A rectangle is [min corner, max corner]; a rotation
- * (oriented box, X-AnyLabeling) its 4 corners; a point its single [x, y]. */
+ * (oriented box, X-AnyLabeling) its 4 corners; a point its single [x, y]. group: group_id (a keypoint instance:
+ * its box and its points share it); difficult: an occluded keypoint (X-AnyLabeling). */
 export interface LabelShape {
   src: number | null;
   kind: 'rectangle' | 'polygon' | 'rotation' | 'point';
   label: string;
   points: Point[];
+  group: number | null;
+  difficult: boolean;
 }
 
 /** stamp: label file modification time (null: no file), passed back on save; kept: shapes the editor leaves as they are. */
@@ -277,6 +289,8 @@ export interface Bridge {
     index: number,
     edit: { stamp: number | null; width: number; height: number; shapes: LabelShape[]; flags: Record<string, boolean> },
   ): Promise<{ stamp: number | null }>;
+  /** Writes the COCO-17 template keypoints.json into the open folder; KEYPOINTS_EXISTS if there is one. */
+  createKeypointSchema(folderId: number): Promise<KeypointSchema>;
   pickHookScript(filterName?: string): Promise<string | null>;
   pickHookPython(filterName?: string): Promise<string | null>;
   connectHook(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<HookInfo>;

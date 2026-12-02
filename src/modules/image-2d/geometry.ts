@@ -7,7 +7,8 @@ export type Point = [number, number];
 export type Kind = 'rectangle' | 'polygon' | 'rotation' | 'point';
 /** An oriented box: center, size along its own axes, angle in radians. */
 export type Obb = { cx: number; cy: number; w: number; h: number; angle: number };
-export type Shape = { id: number; src: number | null; kind: Kind; label: string; points: Point[] };
+/** group: group_id (a keypoint instance's box and points share it); difficult: an occluded keypoint. */
+export type Shape = { id: number; src: number | null; kind: Kind; label: string; points: Point[]; group: number | null; difficult: boolean };
 /** Screen = image × scale + (x, y), in CSS pixels. */
 export type View = { scale: number; x: number; y: number };
 

@@ -26,7 +26,7 @@ const CONTROL_KEYS = new Set(['Space', 'Enter', 'NumpadEnter', 'ArrowLeft', 'Arr
 type Draft =
   | { kind: 'rectangle'; as: 'rectangle' | 'rotation'; a: Point; b: Point; down: Point; dragged: boolean; waiting: boolean }
   | { kind: 'polygon'; points: Point[]; hover: Point }
-  | { kind: 'point'; p: Point; down: Point; moved: boolean };
+  | { kind: 'point'; p: Point; down: Point; moved: boolean; shift: boolean };
 type Drag =
   | { type: 'pan'; sx: number; sy: number; view: View }
   | { type: 'move'; start: Point; shape: Shape }
@@ -108,14 +108,19 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     const shown = st.shapes
       .filter((shape) => !st.hidden.includes(shape.id))
       .map((shape) => (preview.current?.id === shape.id ? preview.current : shape));
+    const instanceBoxes = new Map<number, Shape>();
+    if (st.schema) {
+      for (const shape of st.shapes) {
+        if (shape.kind === 'rectangle' && shape.group !== null && store.schemaClass(st.schema, shape.label) && !instanceBoxes.has(shape.group)) {
+          instanceBoxes.set(shape.group, shape);
+        }
+      }
+    }
     // As AnyLabeling: outlines and points on every shape; a fill only on the hovered and the selected one.
     for (const shape of shown) {
+      if (shape.kind === 'point') continue;
       const color = labelColor(shape.label);
       const selected = shape.id === st.selected;
-      if (shape.kind === 'point') {
-        pointDot(ctx, shape.points[0], color, selected, shape.id === h.id, canvasBg);
-        continue;
-      }
       const pts = corners(shape);
       trace(ctx, pts, true);
       if (selected || shape.id === h.id) {
@@ -132,7 +137,46 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       if (selected && shape.kind === 'rotation' && !st.readOnly && st.tool === 'select') knob(ctx, shape, color);
       if (h.vertex?.id === shape.id && pts[h.vertex.index]) ring(ctx, pts[h.vertex.index], color);
     }
-    if (st.showTexts) for (const shape of shown) tag(ctx, shape);
+    // Keypoint skeleton edges (2 px, class colour) drawn under the points.
+    if (st.schema && instanceBoxes.size > 0) {
+      const byGroup = new Map<number, Map<string, Point>>();
+      for (const shape of shown) {
+        if (shape.kind !== 'point' || shape.group === null || !instanceBoxes.has(shape.group)) continue;
+        let pts = byGroup.get(shape.group);
+        if (!pts) byGroup.set(shape.group, (pts = new Map()));
+        if (!pts.has(shape.label)) pts.set(shape.label, shape.points[0]);
+      }
+      ctx.lineWidth = 2;
+      for (const [group, box] of instanceBoxes) {
+        const def = store.schemaClass(st.schema, box.label);
+        const pts = byGroup.get(group);
+        if (!def || !pts) continue;
+        ctx.strokeStyle = labelColor(box.label);
+        for (const [a, b] of def.skeleton) {
+          const pa = pts.get(a);
+          const pb = pts.get(b);
+          if (!pa || !pb) continue;
+          const [ax, ay] = toScreen(v, pa);
+          const [bx, by] = toScreen(v, pb);
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+        }
+      }
+    }
+    for (const shape of shown) {
+      if (shape.kind !== 'point') continue;
+      pointDot(ctx, shape.points[0], labelColor(shape.label), shape.id === st.selected, shape.id === h.id, canvasBg, shape.difficult);
+    }
+    if (st.showTexts) {
+      const activeGroup = store.activeInstance(st)?.box.group ?? null;
+      for (const shape of shown) {
+        // Show keypoint names only for the active instance; other instances keep box labels only.
+        if (shape.kind === 'point' && shape.group !== null && instanceBoxes.has(shape.group) && shape.group !== activeGroup) continue;
+        tag(ctx, shape);
+      }
+    }
     const ask = st.ask;
     const d = draft.current;
     const color = labelColor(st.active ?? '');
@@ -144,11 +188,11 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         ctx.setLineDash([]);
         pointDot(ctx, ask.points[0], color, false, true, canvasBg);
       } else {
-        trace(ctx, corners({ id: 0, src: null, kind: ask.kind, label: '', points: ask.points }), true);
+        trace(ctx, corners({ id: 0, src: null, group: null, difficult: false, kind: ask.kind, label: '', points: ask.points }), true);
         ctx.stroke();
       }
     } else if (d?.kind === 'rectangle') {
-      trace(ctx, corners({ id: 0, src: null, kind: 'rectangle', label: '', points: rectFrom(d.a, d.b) }), true);
+      trace(ctx, corners({ id: 0, src: null, group: null, difficult: false, kind: 'rectangle', label: '', points: rectFrom(d.a, d.b) }), true);
       ctx.stroke();
     } else if (d?.kind === 'polygon') {
       trace(ctx, [...d.points, d.hover], false);
@@ -211,20 +255,41 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     if (close) ctx.closePath();
   }
 
-  /** A point shape: 5 px filled dot with a 1.5 px canvas-bg outline; selected/hovered grows to 7 px with selection style. */
-  function pointDot(ctx: CanvasRenderingContext2D, p: Point, color: string, selected: boolean, hovered: boolean, bg: string) {
+  /** A point shape: 5 px filled dot (hollow circle outline only when occluded); selected/hovered grows to 7 px. */
+  function pointDot(
+    ctx: CanvasRenderingContext2D,
+    p: Point,
+    color: string,
+    selected: boolean,
+    hovered: boolean,
+    bg: string,
+    occluded = false,
+  ) {
     const [x, y] = toScreen(view.current, p);
+    const r = selected || hovered ? POINT_R_ACTIVE : POINT_R;
     if (selected || hovered) {
       ctx.beginPath();
-      ctx.arc(x, y, POINT_R_ACTIVE + 4, 0, 2 * Math.PI);
-      ctx.globalAlpha = selected ? 0.35 : 0.2;
-      ctx.fillStyle = color;
-      ctx.fill();
+      if (occluded) {
+        ctx.arc(x, y, r + 3, 0, 2 * Math.PI);
+        ctx.globalAlpha = selected ? 0.35 : 0.2;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = color;
+        ctx.stroke();
+      } else {
+        ctx.arc(x, y, POINT_R_ACTIVE + 4, 0, 2 * Math.PI);
+        ctx.globalAlpha = selected ? 0.35 : 0.2;
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
       ctx.globalAlpha = 1;
     }
     ctx.beginPath();
-    ctx.arc(x, y, selected || hovered ? POINT_R_ACTIVE : POINT_R, 0, 2 * Math.PI);
-    if (selected) {
+    ctx.arc(x, y, r, 0, 2 * Math.PI);
+    if (occluded) {
+      ctx.lineWidth = selected ? 3 : 2;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    } else if (selected) {
       ctx.fillStyle = '#fff';
       ctx.fill();
       ctx.lineWidth = 3;
@@ -424,7 +489,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     }
     if (st.tool === 'point' && editable) {
       if (p[0] >= 0 && p[1] >= 0 && p[0] <= st.width && p[1] <= st.height) {
-        draft.current = { kind: 'point', p, down: [sx, sy], moved: false };
+        draft.current = { kind: 'point', p, down: [sx, sy], moved: false, shift: e.shiftKey };
       }
       return;
     }
@@ -524,7 +589,8 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       const [sx, sy] = screenPos(e);
       if (e.type === 'pointerup' && !d.moved && Math.hypot(sx - d.down[0], sy - d.down[1]) <= POINT_MOVE) {
         client.current = [e.clientX, e.clientY];
-        store.addShape('point', [d.p], client.current);
+        if (store.activeInstance()) store.placeKeypoint(d.p, d.shift || e.shiftKey);
+        else store.addShape('point', [d.p], client.current);
       }
       return requestDraw();
     }
@@ -659,6 +725,14 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         case 'KeyK':
           if (canDraw) store.setTool('point');
           break;
+        case 'KeyH':
+          if (canDraw && !d && st.shapes.find((x) => x.id === st.selected)?.kind === 'point') store.toggleDifficult();
+          else return;
+          break;
+        case 'KeyN':
+          if (canDraw && !d && store.activeInstance()) store.skipNextKeypoint();
+          else return;
+          break;
         case 'KeyZ':
         case 'KeyX':
         case 'KeyC':
@@ -754,6 +828,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
   const chosen = s.shapes.find((x) => x.id === s.selected);
   // While a box is being turned its preview shows the angle (each rotate move bumps a render tick).
   const turned = chosen?.kind === 'rotation' ? (preview.current?.id === chosen.id ? preview.current : chosen) : null;
+  const placing = s.tool === 'point' && !s.readOnly && !!store.activeInstance(s);
   return (
     <div className="editor-canvas-wrap">
       <div className="editor-canvas">
@@ -781,6 +856,11 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         {s.bitmap && <span>{fill(t('screen.image-2d.zoom'), { zoom: percent(zoom) })}</span>}
         {cursor && <span>{fill(t('screen.image-2d.cursor'), { x: num(cursor[0]), y: num(cursor[1]) })}</span>}
         {turned && <span>{fill(t('screen.image-2d.angle'), { angle: num(degrees(turned)) })}</span>}
+        {placing && (
+          <span className="editor-status-kp">
+            {s.nextKey ? fill(t('screen.image-2d.kp.next'), { name: s.nextKey }) : t('screen.image-2d.kp.allPlaced')}
+          </span>
+        )}
       </p>
     </div>
   );

@@ -54,7 +54,7 @@ test('images that would share one label file are marked, the limit truncates, a 
 
 test('only rectangles and polygons the editor can represent are editable', () => {
   assert.deepEqual(editableShape({ label: 'a', points: [[10, 20], [5, 2]], shape_type: 'rectangle' }), {
-    kind: 'rectangle', label: 'a', points: [[5, 2], [10, 20]],
+    kind: 'rectangle', label: 'a', points: [[5, 2], [10, 20]], group: null, difficult: false,
   });
   assert.deepEqual(editableShape({ label: 'a', points: [[1, 2], [9, 2], [9, 8], [1, 8]], shape_type: 'rectangle' })?.points, [[1, 2], [9, 8]]);
   assert.equal(editableShape({ label: 'a', points: [[1, 2], [9, 3], [9, 8], [1, 8]], shape_type: 'rectangle' }), null);
@@ -152,7 +152,7 @@ test('writing keeps unknown fields, kept shapes and 4-corner rectangles; deleted
   });
   const read = await readLabels(image);
   const shapes = read.shapes.filter((s) => s.label !== 'gone').map((s) => (s.label === 'car' ? { ...s, label: 'truck', points: [[2, 2], [20, 30]] } : s));
-  shapes.push({ src: null, kind: 'polygon', label: 'new', points: [[1, 1], [2, 1], [2, 2]] });
+  shapes.push({ src: null, kind: 'polygon', label: 'new', points: [[1, 1], [2, 1], [2, 2]], group: null, difficult: false });
   await writeLabels(image, edit(shapes, read.stamp));
   const data = readJson(labelPath(image));
   assert.deepEqual(
@@ -261,7 +261,7 @@ const near = (/** @type {number} */ a, /** @type {number} */ b) => assert.ok(Mat
 const diamond = [[10, 10], [20, 20], [10, 30], [0, 20]];
 
 test('rotated boxes are editable when their 4 corners form a rectangle, either winding, points as stored', async () => {
-  assert.deepEqual(editableShape({ label: 'r', points: diamond, shape_type: 'rotation' }), { kind: 'rotation', label: 'r', points: diamond });
+  assert.deepEqual(editableShape({ label: 'r', points: diamond, shape_type: 'rotation' }), { kind: 'rotation', label: 'r', points: diamond, group: null, difficult: false });
   const ccw = [[10, 10], [0, 20], [10, 30], [20, 20]];
   assert.deepEqual(editableShape({ label: 'r', points: ccw, shape_type: 'rotation' })?.points, ccw);
   // Within 0.05 px of a rectangle.
@@ -381,7 +381,7 @@ test('an image with only flags gets a file when one is true', async () => {
 
 test('points: single-point editable, clamped and rounded, round trip, 2-point point stays untouched', async () => {
   assert.deepEqual(editableShape({ label: 'nose', points: [[12.5, 24.25]], shape_type: 'point' }), {
-    kind: 'point', label: 'nose', points: [[12.5, 24.25]],
+    kind: 'point', label: 'nose', points: [[12.5, 24.25]], group: null, difficult: false,
   });
   assert.equal(editableShape({ label: 'bad0', points: [], shape_type: 'point' }), null);
   assert.equal(editableShape({ label: 'bad2', points: [[1, 2], [3, 4]], shape_type: 'point' }), null);
@@ -399,7 +399,7 @@ test('points: single-point editable, clamped and rounded, round trip, 2-point po
     ],
   });
   const read = await readLabels(image);
-  assert.deepEqual([read.shapes, read.kept], [[{ src: 0, kind: 'point', label: 'eye', points: [[10, 20]] }], 1]);
+  assert.deepEqual([read.shapes, read.kept], [[{ src: 0, kind: 'point', label: 'eye', points: [[10, 20]], group: 4, difficult: false }], 1]);
   const { stamp } = await writeLabels(image, edit([
     { ...read.shapes[0], label: 'pupil', points: [[15.556, 25.111]] },
     { src: null, kind: 'point', label: 'nose', points: [[50, 40]] },
@@ -419,4 +419,55 @@ test('points: single-point editable, clamped and rounded, round trip, 2-point po
   ]);
   // A shape with src cannot change kind between point and another kind.
   await assert.rejects(writeLabels(image, edit([{ ...again.shapes[0], kind: 'rectangle', points: [[1, 1], [5, 5]] }], stamp)), /IMAGE2D_BAD_REQUEST/);
+});
+
+test('keypoint instances: group_id and difficult are read, checked, written and survive a round trip', async () => {
+  // group: a non-negative safe integer group_id, anything else null; difficult: only true counts.
+  const read1 = (/** @type {Record<string, unknown>} */ extra) => editableShape({ label: 'p', points: [[1, 2]], shape_type: 'point', ...extra });
+  assert.deepEqual([read1({ group_id: 0 })?.group, read1({ group_id: 7 })?.group, read1({ group_id: 2 ** 53 - 1 })?.group], [0, 7, 2 ** 53 - 1]);
+  for (const group_id of [1.5, -1, '3', null, true, 2 ** 53, NaN]) assert.equal(read1({ group_id })?.group, null, String(group_id));
+  assert.equal(read1({})?.group, null);
+  assert.deepEqual([read1({ difficult: true })?.difficult, read1({ difficult: 'yes' })?.difficult, read1({})?.difficult], [true, false, false]);
+  // Page input: both optional (null / false), otherwise checked.
+  const pt = { src: null, kind: 'point', label: 'p', points: [[1, 2]] };
+  assert.deepEqual(edit([pt]).shapes[0], { ...pt, group: null, difficult: false });
+  assert.deepEqual(edit([{ ...pt, group: 3, difficult: true }]).shapes[0], { ...pt, group: 3, difficult: true });
+  for (const bad of [{ group: -1 }, { group: 1.5 }, { group: '1' }, { group: 2 ** 53 }, { difficult: 1 }, { difficult: null }, { difficult: 'true' }])
+    assert.throws(() => edit([{ ...pt, ...bad }]), /IMAGE2D_BAD_REQUEST/, JSON.stringify(bad));
+
+  const dir = fresh();
+  const image = path.join(dir, 'a.jpg');
+  writeJson(labelPath(image), {
+    shapes: [
+      { label: 'person', points: [[10, 10], [60, 70]], group_id: 1.5, shape_type: 'rectangle', score: 0.9 },
+      { label: 'nose', points: [[20, 20]], group_id: 2, shape_type: 'point', difficult: false },
+      { label: 'eye', points: [[30, 20]], group_id: 2, shape_type: 'point', difficult: 'odd' },
+    ],
+  });
+  const read = await readLabels(image);
+  assert.deepEqual(read.shapes.map((s) => [s.label, s.group, s.difficult]), [['person', null, false], ['nose', 2, false], ['eye', 2, false]]);
+  const [box, nose, eye] = read.shapes;
+  const { stamp } = await writeLabels(image, edit([
+    { ...box, group: 0 },
+    nose, // stored difficult: false is written again
+    { ...eye, difficult: true },
+    { src: null, kind: 'point', label: 'ear', points: [[40, 20]], group: 0 }, // not difficult and no stored field: none written
+    { src: null, kind: 'point', label: 'hip', points: [[40, 50]], group: 0, difficult: true },
+  ], read.stamp));
+  const data = readJson(labelPath(image));
+  assert.deepEqual(data.shapes, [
+    { label: 'person', text: '', points: [[10, 10], [60, 70]], group_id: 0, shape_type: 'rectangle', flags: {}, score: 0.9 },
+    { label: 'nose', text: '', points: [[20, 20]], group_id: 2, difficult: false, shape_type: 'point', flags: {} },
+    { label: 'eye', text: '', points: [[30, 20]], group_id: 2, difficult: true, shape_type: 'point', flags: {} },
+    { label: 'ear', text: '', points: [[40, 20]], group_id: 0, shape_type: 'point', flags: {} },
+    { label: 'hip', text: '', points: [[40, 50]], group_id: 0, difficult: true, shape_type: 'point', flags: {} },
+  ]);
+  const again = await readLabels(image);
+  assert.equal(again.stamp, stamp);
+  assert.deepEqual(again.shapes.map((s) => [s.label, s.group, s.difficult]), [['person', 0, false], ['nose', 2, false], ['eye', 2, true], ['ear', 0, false], ['hip', 0, true]]);
+  // Clearing: group null is written as null; difficult turned off on a shape that had it is written as false.
+  await writeLabels(image, edit(again.shapes.map((s) => ({ ...s, group: null, difficult: false })), again.stamp), { base: again.base });
+  assert.deepEqual(readJson(labelPath(image)).shapes.map((/** @type {Record<string, unknown>} */ s) => [s.group_id, s.difficult]), [
+    [null, undefined], [null, false], [null, false], [null, undefined], [null, false],
+  ]);
 });

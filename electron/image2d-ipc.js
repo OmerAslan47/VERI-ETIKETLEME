@@ -3,12 +3,14 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createSchema, readSchema } from './keypoints.js';
 import { checkEdit, listImages, readLabels, writeLabels } from './labelme.js';
 
 /**
  * `bases`: per image index, the shapes as read when the page last opened it; a save's `src` points into these
  * (labelme.js writeLabels). Only the latest opens are kept: the page saves only the image it shows.
- * @type {{ id: number, images: Awaited<ReturnType<typeof listImages>>['images'], bases: Map<number, unknown[]> } | null}
+ * `dir`: the folder itself, for its keypoint schema (keypoints.js).
+ * @type {{ id: number, dir: string, images: Awaited<ReturnType<typeof listImages>>['images'], bases: Map<number, unknown[]> } | null}
  */
 let folder = null;
 let nextId = 1;
@@ -32,13 +34,25 @@ export function registerImage2dHandlers() {
     const dir = picked.filePaths[0];
     const { images, truncated } = await listImages(dir);
     if (images.length === 0) throw new Error('IMAGE2D_NO_IMAGES');
-    folder = { id: nextId++, images, bases: new Map() };
+    folder = { id: nextId++, dir, images, bases: new Map() };
+    // A missing keypoints.json is no schema; an invalid one is reported and the editor works on without it.
+    const keypoints = await readSchema(dir).then(
+      (schema) => ({ schema }),
+      (/** @type {Error} */ err) => ({ schema: null, schemaError: err.message }),
+    );
     return {
       id: folder.id,
       name: path.basename(dir) || dir,
       images: images.map(({ rel, labeled, shared }) => ({ name: rel, labeled, shared })),
       truncated,
+      ...keypoints,
     };
+  });
+
+  // Writes the COCO-17 template keypoints.json into the open folder (never over an existing file).
+  ipcMain.handle('image2d:create-keypoint-schema', async (_event, folderId) => {
+    if (!folder || folderId !== folder.id) throw new Error('IMAGE2D_BAD_REQUEST');
+    return createSchema(folder.dir);
   });
 
   // The image bytes and its labels. A label file that cannot be read does not stop the image from opening;

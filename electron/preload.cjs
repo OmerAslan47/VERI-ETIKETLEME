@@ -112,6 +112,8 @@ contextBridge.exposeInMainWorld('bridge', {
   openImage: (folderId, index) => ipcRenderer.invoke('image2d:open', { folderId, index }),
   /** @param {number} folderId @param {number} index @param {object} edit */
   saveLabels: (folderId, index, edit) => ipcRenderer.invoke('image2d:save', { folderId, index, edit }),
+  /** @param {number} folderId */
+  createKeypointSchema: (folderId) => ipcRenderer.invoke('image2d:create-keypoint-schema', folderId),
 
   // Audio editor (module audio): the page sends a folder id and a file index, never a path.
   pickAudioFolder: () => ipcRenderer.invoke('audiolab:pick-folder'),
