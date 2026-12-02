@@ -573,7 +573,8 @@ button.primary:where(:hover:not(:disabled)) {
   place-items: center;
   width: 38px;
   min-width: 0;
-  height: 30px;
+  /* 28px: the 21 buttons of the strip (with the point tool) still fit at 1280×800 without scrolling. */
+  height: 28px;
   min-height: 0;
   padding: 0;
   border-color: transparent;

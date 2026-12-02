@@ -184,10 +184,10 @@ export interface ImageFolder {
 export type Point = [number, number];
 
 /** src: index of the shape in the label file (null: drawn here). A rectangle is [min corner, max corner]; a rotation
- * (oriented box, X-AnyLabeling) its 4 corners. */
+ * (oriented box, X-AnyLabeling) its 4 corners; a point its single [x, y]. */
 export interface LabelShape {
   src: number | null;
-  kind: 'rectangle' | 'polygon' | 'rotation';
+  kind: 'rectangle' | 'polygon' | 'rotation' | 'point';
   label: string;
   points: Point[];
 }

@@ -209,3 +209,19 @@ test('degrees rounds to 0.1° before modulo so a full turn shows 0, never 360', 
   assert.equal(degrees(rotateShape(rot(box20x10), (-0.06 * Math.PI) / 180)), 359.9);
   assert.equal(degrees(rot(diamond)), 45);
 });
+
+test('point shapes: corners, contains false, move, moveCorner, pasteInside, insertPoint/removePoint', () => {
+  const pt = (x: number, y: number): Shape => ({ id: 12, src: null, kind: 'point', label: 'k', points: [[x, y]] });
+  const p = pt(15, 25);
+  assert.deepEqual(corners(p), [[15, 25]]);
+  assert.equal(contains(p, [15, 25]), false);
+  assert.equal(pick([rect(1, 0, 0, 100, 100), p], [15, 25])?.id, 1);
+  assert.deepEqual(moveShape(p, 10, -5, 50, 40).points, [[25, 20]]);
+  assert.deepEqual(moveShape(p, 100, -100, 50, 40).points, [[50, 0]]);
+  assert.deepEqual(moveCorner(p, 0, [30, 35]).points, [[30, 35]]);
+  assert.deepEqual(pasteInside(p, 50, 40), [[15, 25]]);
+  assert.deepEqual(pasteInside(pt(80, -10), 50, 40), [[50, 0]]);
+  assert.equal(insertPoint(p, 0, [20, 20]), p);
+  assert.equal(removePoint(p, 0), p);
+  assert.equal(rotateShape(p, 1), p);
+});

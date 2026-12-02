@@ -4,7 +4,7 @@
 // so θ = atan2(p1 - p0). Corners read from files may run the other way; every function accepts both windings.
 // Same as Point in bridge.ts, declared here so Node tests do not type-check the DOM-only bridge.
 export type Point = [number, number];
-export type Kind = 'rectangle' | 'polygon' | 'rotation';
+export type Kind = 'rectangle' | 'polygon' | 'rotation' | 'point';
 /** An oriented box: center, size along its own axes, angle in radians. */
 export type Obb = { cx: number; cy: number; w: number; h: number; angle: number };
 export type Shape = { id: number; src: number | null; kind: Kind; label: string; points: Point[] };
@@ -46,6 +46,7 @@ export function area(shape: Shape) {
 }
 
 export function contains(shape: Shape, p: Point) {
+  if (shape.kind === 'point') return false;
   if (shape.kind !== 'rectangle') return pointInPolygon(p, shape.points);
   const [[x0, y0], [x1, y1]] = shape.points;
   return p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
@@ -162,7 +163,7 @@ export function moveShape(shape: Shape, dx: number, dy: number, w: number, h: nu
  * keeps the opposite corner and its angle, p projected onto its own axes; the result is canonical (dragging past
  * the opposite corner flips it). A rotation narrower or lower than 1 px is refused: the same shape comes back. */
 export function moveCorner(shape: Shape, i: number, p: Point): Shape {
-  if (shape.kind === 'polygon') return { ...shape, points: shape.points.map((q, j) => (j === i ? p : q)) };
+  if (shape.kind === 'polygon' || shape.kind === 'point') return { ...shape, points: shape.points.map((q, j) => (j === i ? p : q)) };
   if (shape.kind === 'rectangle') return { ...shape, points: rectFrom(corners(shape)[(i + 2) % 4], p) };
   const [p0, p1, , p3] = shape.points;
   const o = shape.points[(i + 2) % 4];
@@ -223,6 +224,7 @@ export function pasteInside(shape: Shape, w: number, h: number): Point[] | null 
     const [dx, dy] = [shift(x0, x1, w), shift(y0, y1, h)];
     return pts.map(([x, y]) => [x + dx, y + dy]);
   }
+  if (shape.kind === 'point') return [clampPoint(shape.points[0], w, h)];
   const points = shape.points.map((p) => clampPoint(p, w, h));
   const fit = { ...shape, points: shape.kind === 'rectangle' ? rectFrom(points[0], points[1]) : points };
   return area(fit) > 0 ? fit.points : null;

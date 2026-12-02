@@ -1,7 +1,7 @@
 // LabelMe / AnyLabeling label files for the 2D image editor (Electron-free; tests: labelme.test.js).
-// One JSON next to each image (<image name>.json), the layout AnyLabeling reads and writes. Rectangles, polygons
-// and rotated boxes (X-AnyLabeling "rotation") are editable, and so are the file's boolean top-level flags (image
-// classes); every other shape, every unknown field and the file's other top-level fields are kept as read.
+// One JSON next to each image (<image name>.json), the layout AnyLabeling reads and writes. Rectangles, polygons,
+// rotated boxes (X-AnyLabeling "rotation") and points are editable, and so are the file's boolean top-level flags
+// (image classes); every other shape, every unknown field and the file's other top-level fields are kept as read.
 import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -15,7 +15,7 @@ const MAX_SIDE = 100_000;
 const MAX_FLAGS = 1000;
 
 /** @typedef {[number, number]} Point */
-/** @typedef {{ src: number | null, kind: 'rectangle' | 'polygon' | 'rotation', label: string, points: Point[] }} EditShape */
+/** @typedef {{ src: number | null, kind: 'rectangle' | 'polygon' | 'rotation' | 'point', label: string, points: Point[] }} EditShape */
 /** @typedef {{ stamp: number | null, width: number, height: number, shapes: EditShape[], flags: Record<string, boolean> }} Edit */
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
@@ -119,10 +119,10 @@ function isRectangle(points) {
 
 /**
  * The editable form of one stored shape, or null when the editor keeps it untouched: another shape_type, or a
- * rectangle, polygon or rotation it cannot represent. A missing shape_type means polygon (LabelMe, AnyLabeling).
- * A rotation keeps its 4 points as stored (either winding).
+ * rectangle, polygon, rotation or point it cannot represent. A missing shape_type means polygon (LabelMe,
+ * AnyLabeling). A rotation keeps its 4 points as stored (either winding). A point has exactly 1 point.
  * @param {unknown} value
- * @returns {{ kind: 'rectangle' | 'polygon' | 'rotation', label: string, points: Point[] } | null}
+ * @returns {{ kind: 'rectangle' | 'polygon' | 'rotation' | 'point', label: string, points: Point[] } | null}
  */
 export function editableShape(value) {
   if (!value || typeof value !== 'object') return null;
@@ -148,6 +148,7 @@ export function editableShape(value) {
     return points.length >= 3 && points.length <= MAX_POINTS ? { kind: 'polygon', label: s.label, points } : null;
   }
   if (type === 'rotation') return isRectangle(points) ? { kind: 'rotation', label: s.label, points } : null;
+  if (type === 'point') return points.length === 1 ? { kind: 'point', label: s.label, points } : null;
   return null;
 }
 
@@ -203,9 +204,9 @@ export async function readLabels(imageFile) {
 const round = (/** @type {number} */ v) => Math.round(v * 100) / 100;
 
 /**
- * Validates a save request from the page; rectangle and polygon points are clamped to the image, rotation points
- * are not (a box read from a file may stick out and is saved as it is). Points are rounded to 2 decimals.
- * `flags` (image classes) is optional. Throws IMAGE2D_BAD_REQUEST.
+ * Validates a save request from the page; rectangle, polygon and point coordinates are clamped to the image,
+ * rotation points are not (a box read from a file may stick out and is saved as it is). Points are rounded to 2
+ * decimals. `flags` (image classes) is optional. Throws IMAGE2D_BAD_REQUEST.
  * @param {unknown} value
  * @returns {Edit}
  */
@@ -249,6 +250,10 @@ export function checkEdit(value) {
         return { src: /** @type {number | null} */ (src), kind, label, points: pts };
       }
       const pts = Array.from(points, clamp);
+      if (kind === 'point') {
+        if (pts.length !== 1) throw bad();
+        return { src: /** @type {number | null} */ (src), kind, label, points: pts };
+      }
       if (kind === 'rectangle') {
         if (pts.length !== 2) throw bad();
         const [[ax, ay], [bx, by]] = pts;
@@ -308,14 +313,16 @@ export async function writeLabels(imageFile, edit, { version = '0.0.0', base } =
       used.add(src);
       from = /** @type {Record<string, unknown>} */ (stored[src]);
     }
-    const [[x0, y0], [x1, y1]] = points;
     const four = kind === 'rectangle' && Array.isArray(from.points) && from.points.length === 4;
+    const outPoints = four
+      ? [[points[0][0], points[0][1]], [points[1][0], points[0][1]], [points[1][0], points[1][1]], [points[0][0], points[1][1]]]
+      : points;
     const { label: _l, text, points: _p, group_id, shape_type: _t, flags, ...rest } = from;
     const { direction: _d, ...others } = rest;
     return {
       label,
       text: 'text' in from ? text : '',
-      points: four ? [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] : points,
+      points: outPoints,
       group_id: 'group_id' in from ? group_id : null,
       shape_type: kind,
       flags: 'flags' in from ? flags : {},

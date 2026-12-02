@@ -8,6 +8,10 @@ import {
 import * as store from './store.ts';
 
 const GRAB = 7; // screen px: distance that grabs a point or an edge
+const POINT_HIT = 8; // screen px: distance that hits a point shape
+const POINT_MOVE = 3; // screen px: moving farther than this cancels a point click
+const POINT_R = 5; // screen px: point radius (7 when selected or hovered)
+const POINT_R_ACTIVE = 7;
 const CLOSE = 9; // screen px: a click this close to the first point closes the polygon
 const MIN_BOX = 3; // screen px: a smaller box is dropped
 const DRAG = 4; // screen px: movement that turns a click into a drag
@@ -21,7 +25,8 @@ const CONTROL_KEYS = new Set(['Space', 'Enter', 'NumpadEnter', 'ArrowLeft', 'Arr
 
 type Draft =
   | { kind: 'rectangle'; as: 'rectangle' | 'rotation'; a: Point; b: Point; down: Point; dragged: boolean; waiting: boolean }
-  | { kind: 'polygon'; points: Point[]; hover: Point };
+  | { kind: 'polygon'; points: Point[]; hover: Point }
+  | { kind: 'point'; p: Point; down: Point; moved: boolean };
 type Drag =
   | { type: 'pan'; sx: number; sy: number; view: View }
   | { type: 'move'; start: Point; shape: Shape }
@@ -98,6 +103,8 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     ctx.imageSmoothingEnabled = v.scale < 2; // zoomed in, pixels stay sharp
     ctx.drawImage(st.bitmap, v.x, v.y, st.width * v.scale, st.height * v.scale);
     const h = hover.current;
+    const stage = canvas.closest('.editor-stage');
+    const canvasBg = (stage && getComputedStyle(stage).backgroundColor) || '#1b1f24';
     const shown = st.shapes
       .filter((shape) => !st.hidden.includes(shape.id))
       .map((shape) => (preview.current?.id === shape.id ? preview.current : shape));
@@ -105,6 +112,10 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     for (const shape of shown) {
       const color = labelColor(shape.label);
       const selected = shape.id === st.selected;
+      if (shape.kind === 'point') {
+        pointDot(ctx, shape.points[0], color, selected, shape.id === h.id, canvasBg);
+        continue;
+      }
       const pts = corners(shape);
       trace(ctx, pts, true);
       if (selected || shape.id === h.id) {
@@ -129,8 +140,13 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     ctx.lineWidth = 2;
     ctx.strokeStyle = color;
     if (ask && 'kind' in ask) {
-      trace(ctx, corners({ id: 0, src: null, kind: ask.kind, label: '', points: ask.points }), true);
-      ctx.stroke();
+      if (ask.kind === 'point') {
+        ctx.setLineDash([]);
+        pointDot(ctx, ask.points[0], color, false, true, canvasBg);
+      } else {
+        trace(ctx, corners({ id: 0, src: null, kind: ask.kind, label: '', points: ask.points }), true);
+        ctx.stroke();
+      }
     } else if (d?.kind === 'rectangle') {
       trace(ctx, corners({ id: 0, src: null, kind: 'rectangle', label: '', points: rectFrom(d.a, d.b) }), true);
       ctx.stroke();
@@ -166,13 +182,14 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
   function tag(ctx: CanvasRenderingContext2D, shape: Shape) {
     const pts = corners(shape).map((p) => toScreen(view.current, p));
     const x = Math.min(...pts.map((p) => p[0]));
-    const top = Math.min(...pts.map((p) => p[1]));
+    const pad = shape.kind === 'point' ? POINT_R_ACTIVE + 1 : 0;
+    const top = Math.min(...pts.map((p) => p[1])) - pad;
     ctx.font = '12px "Segoe UI", system-ui, sans-serif';
     ctx.direction = 'ltr'; // the tab is laid out from its left edge; bidi still orders an Arabic name right to left
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const w = ctx.measureText(shape.label).width + 8;
-    const y = top >= 18 ? top - 18 : top;
+    const y = top >= 18 ? top - 18 : top + 2 * pad;
     ctx.globalAlpha = 0.85;
     ctx.fillStyle = labelColor(shape.label);
     ctx.fillRect(x, y, w, 18);
@@ -192,6 +209,34 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       else ctx.moveTo(x, y);
     });
     if (close) ctx.closePath();
+  }
+
+  /** A point shape: 5 px filled dot with a 1.5 px canvas-bg outline; selected/hovered grows to 7 px with selection style. */
+  function pointDot(ctx: CanvasRenderingContext2D, p: Point, color: string, selected: boolean, hovered: boolean, bg: string) {
+    const [x, y] = toScreen(view.current, p);
+    if (selected || hovered) {
+      ctx.beginPath();
+      ctx.arc(x, y, POINT_R_ACTIVE + 4, 0, 2 * Math.PI);
+      ctx.globalAlpha = selected ? 0.35 : 0.2;
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, selected || hovered ? POINT_R_ACTIVE : POINT_R, 0, 2 * Math.PI);
+    if (selected) {
+      ctx.fillStyle = '#fff';
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = bg;
+      ctx.stroke();
+    }
   }
 
   /** The points of a shape that is not selected. */
@@ -288,14 +333,25 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     setView(zoomAt(v, factor, w / 2, h / 2));
   }
 
-  /** The shape and the point under p among the visible shapes; the selected shape's points come first. */
+  /** The shape and the point under p among the visible shapes; points come first, then vertices (selected first). */
   function under(p: Point): Hover {
     const st = store.getState();
     const visible = st.shapes.filter((x) => !st.hidden.includes(x.id));
     const tol = GRAB / view.current.scale;
     const selected = visible.find((x) => x.id === st.selected);
     const order = selected ? [selected, ...visible.filter((x) => x !== selected)] : visible;
+    const ptTol = POINT_HIT / view.current.scale;
+    let bestPt: Shape | null = null;
+    let bestDist = ptTol;
     for (const shape of order) {
+      if (shape.kind !== 'point') continue;
+      const [qx, qy] = shape.points[0];
+      const d = Math.hypot(p[0] - qx, p[1] - qy);
+      if (d <= bestDist && (d < bestDist || !bestPt)) [bestPt, bestDist] = [shape, d];
+    }
+    if (bestPt) return { id: bestPt.id, vertex: null };
+    for (const shape of order) {
+      if (shape.kind === 'point') continue;
       const index = nearestPoint(corners(shape), p, tol);
       if (index >= 0) return { id: shape.id, vertex: { id: shape.id, index } };
     }
@@ -366,10 +422,22 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       }
       return requestDraw();
     }
+    if (st.tool === 'point' && editable) {
+      if (p[0] >= 0 && p[1] >= 0 && p[0] <= st.width && p[1] <= st.height) {
+        draft.current = { kind: 'point', p, down: [sx, sy], moved: false };
+      }
+      return;
+    }
     const turning = editable && onKnob(p);
     if (turning) return void (drag.current = { type: 'rotate', start: p, shape: turning });
     // As AnyLabeling: a point of any shape can be grabbed, which selects that shape.
     const h = under(p);
+    const hit = st.shapes.find((x) => x.id === h.id);
+    if (hit?.kind === 'point') {
+      store.select(hit.id);
+      if (editable) drag.current = { type: 'move', start: p, shape: hit };
+      return;
+    }
     const target = st.shapes.find((x) => x.id === h.vertex?.id);
     if (target && h.vertex && editable) {
       store.select(target.id);
@@ -383,8 +451,9 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     }
     const selected = st.shapes.find((x) => x.id === st.selected && !st.hidden.includes(x.id));
     // Its border counts as the shape, so a double click on an edge keeps it selected.
-    if (selected && editable && nearestEdge(corners(selected), p, tol)) return void (drag.current = { type: 'move', start: p, shape: selected });
-    const hit = st.shapes.find((x) => x.id === h.id);
+    if (selected && editable && selected.kind !== 'point' && nearestEdge(corners(selected), p, tol)) {
+      return void (drag.current = { type: 'move', start: p, shape: selected });
+    }
     if (hit) {
       store.select(hit.id);
       if (editable) drag.current = { type: 'move', start: p, shape: hit };
@@ -432,10 +501,11 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       const moved = (e.buttons & 1) === 1 && Math.hypot(sx - d.down[0], sy - d.down[1]) >= DRAG;
       draft.current = { ...d, b: clampPoint(p, st.width, st.height), dragged: d.dragged || (!d.waiting && moved) };
     } else if (d?.kind === 'polygon') draft.current = { ...d, hover: clampPoint(p, st.width, st.height) };
+    else if (d?.kind === 'point' && Math.hypot(sx - d.down[0], sy - d.down[1]) > POINT_MOVE) draft.current = { ...d, moved: true };
     requestDraw();
   }
 
-  function onPointerUp() {
+  function onPointerUp(e: ReactPointerEvent<HTMLCanvasElement>) {
     const g = drag.current;
     drag.current = null;
     setPanning(false);
@@ -449,6 +519,15 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       return requestDraw();
     }
     const d = draft.current;
+    if (d?.kind === 'point') {
+      draft.current = null;
+      const [sx, sy] = screenPos(e);
+      if (e.type === 'pointerup' && !d.moved && Math.hypot(sx - d.down[0], sy - d.down[1]) <= POINT_MOVE) {
+        client.current = [e.clientX, e.clientY];
+        store.addShape('point', [d.p], client.current);
+      }
+      return requestDraw();
+    }
     if (d?.kind === 'rectangle' && !d.waiting) {
       if (d.dragged) finishRect(d);
       else draft.current = { ...d, waiting: true }; // a click: the next click sets the other corner
@@ -576,6 +655,9 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
           break;
         case 'KeyO':
           if (canDraw) store.setTool('rotation');
+          break;
+        case 'KeyK':
+          if (canDraw) store.setTool('point');
           break;
         case 'KeyZ':
         case 'KeyX':

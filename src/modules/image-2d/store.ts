@@ -4,7 +4,7 @@ import { bridge, type ImageFolder } from '../../bridge.ts';
 import type { Key } from '../../i18n/index.ts';
 import { insideImage, moveShape, obbFrom, obbPoints, pasteInside, rotateShape, type Kind, type Point, type Shape } from './geometry.ts';
 
-export type Tool = 'select' | 'rectangle' | 'polygon' | 'rotation';
+export type Tool = 'select' | 'rectangle' | 'polygon' | 'rotation' | 'point';
 export type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
 /** Image-level classes of the open image (LabelMe top-level `flags`): class name → on. */
 export type Flags = Record<string, boolean>;

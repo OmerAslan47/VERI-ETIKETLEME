@@ -1,7 +1,7 @@
 import type { ModuleManifest } from '../types.ts';
 
-// Screen: Screen.tsx (classification, bbox, polygon and obb editor).
-// TODO: İleride eklenecek: semantic ve keypoint araçları.
+// Screen: Screen.tsx (classification, bbox, polygon, obb and point editor).
+// TODO: İleride eklenecek: semantic ve keypoint iskeleti.
 export default {
   id: 'image-2d',
   category: 'labeling',

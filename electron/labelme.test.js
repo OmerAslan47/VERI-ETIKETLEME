@@ -73,7 +73,7 @@ test('reading a label file: none, BOM, kept shapes, size, invalid files', async 
   assert.deepEqual(await readLabels(image), { stamp: null, width: null, height: null, shapes: [], kept: 0, base: [], flags: {} });
   const shapes = [
     { label: 'car', points: [[1, 1], [5, 5]], shape_type: 'rectangle' },
-    { label: 'dot', points: [[3, 3]], shape_type: 'point' },
+    { label: 'circ', points: [[3, 3], [4, 4]], shape_type: 'circle' },
     { label: 'road', points: [[0, 0], [9, 0], [9, 9]], shape_type: 'polygon' },
   ];
   writeFileSync(labelPath(image), `﻿${JSON.stringify({ shapes, imageWidth: 640, imageHeight: 480.5 })}`);
@@ -139,7 +139,7 @@ test('writing keeps unknown fields, kept shapes and 4-corner rectangles; deleted
     flags: { blurry: true },
     shapes: [
       { label: 'car', text: 'red', points: [[1, 1], [9, 1], [9, 9], [1, 9]], group_id: 2, shape_type: 'rectangle', flags: { occluded: true }, score: 0.9 },
-      { label: 'dot', points: [[3, 3]], shape_type: 'point', group_id: null, flags: {} },
+      { label: 'circ', points: [[3, 3], [4, 4]], shape_type: 'circle', group_id: null, flags: {} },
       { label: 'gone', points: [[0, 0], [5, 0], [5, 5]], shape_type: 'polygon' },
       { label: 'road', points: [[0, 0], [9, 0], [9, 9], [0, 0]], shape_type: 'polygon', description: 'kept' },
     ],
@@ -163,7 +163,7 @@ test('writing keeps unknown fields, kept shapes and 4-corner rectangles; deleted
     { label: 'truck', text: 'red', points: [[2, 2], [20, 2], [20, 30], [2, 30]], group_id: 2, shape_type: 'rectangle', flags: { occluded: true }, score: 0.9 },
     { label: 'road', text: '', points: [[0, 0], [9, 0], [9, 9]], group_id: null, shape_type: 'polygon', flags: {}, description: 'kept' },
     { label: 'new', text: '', points: [[1, 1], [2, 1], [2, 2]], group_id: null, shape_type: 'polygon', flags: {} },
-    { label: 'dot', points: [[3, 3]], shape_type: 'point', group_id: null, flags: {} },
+    { label: 'circ', points: [[3, 3], [4, 4]], shape_type: 'circle', group_id: null, flags: {} },
   ]);
   // Read again: the same editable shapes come back.
   const again = await readLabels(image);
@@ -195,14 +195,14 @@ test('a file changed, created or removed elsewhere is not overwritten; nor is an
 test('a source index must point at an editable stored shape, once', async () => {
   const dir = fresh();
   const image = path.join(dir, 'a.jpg');
-  writeJson(labelPath(image), { shapes: [{ label: 'dot', points: [[1, 1]], shape_type: 'point' }, { label: 'a', points: [[0, 0], [2, 2]], shape_type: 'rectangle' }] });
+  writeJson(labelPath(image), { shapes: [{ label: 'circ', points: [[1, 1], [2, 2]], shape_type: 'circle' }, { label: 'a', points: [[0, 0], [2, 2]], shape_type: 'rectangle' }] });
   const { stamp } = await readLabels(image);
   const shape = (/** @type {number} */ src) => ({ src, kind: 'rectangle', label: 'a', points: [[0, 0], [3, 3]] });
   await assert.rejects(writeLabels(image, edit([shape(0)], stamp)), /IMAGE2D_BAD_REQUEST/);
   await assert.rejects(writeLabels(image, edit([shape(5)], stamp)), /IMAGE2D_BAD_REQUEST/);
   await assert.rejects(writeLabels(image, edit([shape(1), shape(1)], stamp)), /IMAGE2D_BAD_REQUEST/);
   await writeLabels(image, edit([shape(1)], stamp));
-  assert.deepEqual(readJson(labelPath(image)).shapes.map((/** @type {{ label: string }} */ s) => s.label), ['a', 'dot']);
+  assert.deepEqual(readJson(labelPath(image)).shapes.map((/** @type {{ label: string }} */ s) => s.label), ['a', 'circ']);
 });
 
 test('later saves use the shapes read at open: deletes, reorders and undo keep each shape its own fields', async () => {
@@ -210,19 +210,19 @@ test('later saves use the shapes read at open: deletes, reorders and undo keep e
   const image = path.join(dir, 'a.jpg');
   const rect = (/** @type {string} */ label, /** @type {number} */ x) =>
     ({ label, text: `${label}-text`, points: [[x, 0], [x + 5, 5]], group_id: x, shape_type: 'rectangle', flags: { [label]: true } });
-  writeJson(labelPath(image), { shapes: [{ label: 'dot', points: [[1, 1]], shape_type: 'point' }, rect('A', 0), rect('B', 10), rect('C', 20)] });
+  writeJson(labelPath(image), { shapes: [{ label: 'circ', points: [[1, 1], [2, 2]], shape_type: 'circle' }, rect('A', 0), rect('B', 10), rect('C', 20)] });
   const read = await readLabels(image);
   const opts = { base: read.base };
   const [a, b, c] = read.shapes;
   const added = { src: null, kind: 'rectangle', label: 'N', points: [[30, 0], [35, 5]] };
-  // Delete A and add N: the file becomes B, C, N, dot, so B's and C's places in it change.
+  // Delete A and add N: the file becomes B, C, N, circ, so B's and C's places in it change.
   let { stamp } = await writeLabels(image, edit([b, c, added], read.stamp), opts);
   ({ stamp } = await writeLabels(image, edit([b, { ...c, points: [[21, 1], [26, 6]] }, added], stamp), opts));
   const fields = () => readJson(labelPath(image)).shapes.map((/** @type {any} */ s) => `${s.label}:${s.text ?? ''}:${JSON.stringify(s.flags ?? null)}`);
-  assert.deepEqual(fields(), ['B:B-text:{"B":true}', 'C:C-text:{"C":true}', 'N::{}', 'dot::null']);
+  assert.deepEqual(fields(), ['B:B-text:{"B":true}', 'C:C-text:{"C":true}', 'N::{}', 'circ::null']);
   // Undo the delete: A comes back with its own fields.
   await writeLabels(image, edit([a, b, c, added], stamp), opts);
-  assert.deepEqual(fields(), ['A:A-text:{"A":true}', 'B:B-text:{"B":true}', 'C:C-text:{"C":true}', 'N::{}', 'dot::null']);
+  assert.deepEqual(fields(), ['A:A-text:{"A":true}', 'B:B-text:{"B":true}', 'C:C-text:{"C":true}', 'N::{}', 'circ::null']);
 });
 
 test('shapes past the save limits are kept as read, so every opened file can be saved again', async () => {
@@ -377,4 +377,46 @@ test('an image with only flags gets a file when one is true', async () => {
     version: '0.1.0', flags: { cat: false, dog: true }, shapes: [], imagePath: 'a.jpg', imageData: null, imageHeight: 80, imageWidth: 100,
   });
   assert.deepEqual((await readLabels(image)).flags, { cat: false, dog: true });
+});
+
+test('points: single-point editable, clamped and rounded, round trip, 2-point point stays untouched', async () => {
+  assert.deepEqual(editableShape({ label: 'nose', points: [[12.5, 24.25]], shape_type: 'point' }), {
+    kind: 'point', label: 'nose', points: [[12.5, 24.25]],
+  });
+  assert.equal(editableShape({ label: 'bad0', points: [], shape_type: 'point' }), null);
+  assert.equal(editableShape({ label: 'bad2', points: [[1, 2], [3, 4]], shape_type: 'point' }), null);
+  assert.deepEqual(edit([{ src: null, kind: 'point', label: 'p', points: [[120.126, -3.4]] }]).shapes[0].points, [[100, 0]]);
+  assert.deepEqual(edit([{ src: null, kind: 'point', label: 'p', points: [[10.126, 20.984]] }]).shapes[0].points, [[10.13, 20.98]]);
+  for (const points of [[], [[1, 2], [3, 4]], [[NaN, 1]]])
+    assert.throws(() => edit([{ src: null, kind: 'point', label: 'p', points }]), /IMAGE2D_BAD_REQUEST/);
+  const dir = fresh();
+  const image = path.join(dir, 'a.jpg');
+  const twoPt = { label: 'pair', points: [[1, 2], [3, 4]], shape_type: 'point', custom: 7 };
+  writeJson(labelPath(image), {
+    shapes: [
+      { label: 'eye', text: 'left', points: [[10, 20]], group_id: 4, shape_type: 'point', flags: { vis: true }, score: 0.8 },
+      twoPt,
+    ],
+  });
+  const read = await readLabels(image);
+  assert.deepEqual([read.shapes, read.kept], [[{ src: 0, kind: 'point', label: 'eye', points: [[10, 20]] }], 1]);
+  const { stamp } = await writeLabels(image, edit([
+    { ...read.shapes[0], label: 'pupil', points: [[15.556, 25.111]] },
+    { src: null, kind: 'point', label: 'nose', points: [[50, 40]] },
+  ], read.stamp));
+  const data = readJson(labelPath(image));
+  assert.deepEqual(data.shapes, [
+    { label: 'pupil', text: 'left', points: [[15.56, 25.11]], group_id: 4, shape_type: 'point', flags: { vis: true }, score: 0.8 },
+    { label: 'nose', text: '', points: [[50, 40]], group_id: null, shape_type: 'point', flags: {} },
+    twoPt,
+  ]);
+  const again = await readLabels(image);
+  assert.equal(again.stamp, stamp);
+  assert.equal(again.kept, 1);
+  assert.deepEqual(again.shapes.map((s) => [s.kind, s.label, s.points]), [
+    ['point', 'pupil', [[15.56, 25.11]]],
+    ['point', 'nose', [[50, 40]]],
+  ]);
+  // A shape with src cannot change kind between point and another kind.
+  await assert.rejects(writeLabels(image, edit([{ ...again.shapes[0], kind: 'rectangle', points: [[1, 1], [5, 5]] }], stamp)), /IMAGE2D_BAD_REQUEST/);
 });

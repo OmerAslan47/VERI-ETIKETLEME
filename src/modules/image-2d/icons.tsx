@@ -8,6 +8,7 @@ const PATHS = {
   polygon: 'M12 3l8 6-3 11H7L4 9z',
   rectangle: 'M4 6h16v12H4z',
   rotation: 'M9 4l11.5 6.6-4.6 8L4.4 12z',
+  point: 'M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM12 3v6M12 15v6M3 12h6M15 12h6',
   select: 'M6 3l12 9-5.5 1L10 19z',
   editLabel: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   duplicate: 'M9 9h11v11H9zM15 9V4H4v11h5',

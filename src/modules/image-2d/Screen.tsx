@@ -105,7 +105,7 @@ function FileList({ folder, index, query, t }: { folder: ImageFolder; index: num
 }
 
 // 2D image labeling, laid out as AnyLabeling: tool strip, canvas, and the Objects, Labels and Files docks.
-// Boxes, oriented boxes, polygons and image classes on a folder of images, saved as LabelMe / AnyLabeling JSON.
+// Boxes, oriented boxes, polygons, points and image classes on a folder of images, saved as LabelMe / AnyLabeling JSON.
 export default function Screen({ t, lang }: ScreenProps) {
   const s = useSyncExternalStore(store.subscribe, store.getState);
   const [newLabel, setNewLabel] = useState('');
@@ -188,6 +188,7 @@ export default function Screen({ t, lang }: ScreenProps) {
           <Tool icon="polygon" label={t('screen.image-2d.tool.polygon')} keys="P" onClick={() => store.setTool('polygon')} disabled={!canDraw} pressed={s.tool === 'polygon'} />
           <Tool icon="rectangle" label={t('screen.image-2d.tool.rectangle')} keys="R" onClick={() => store.setTool('rectangle')} disabled={!canDraw} pressed={s.tool === 'rectangle'} />
           <Tool icon="rotation" label={t('screen.image-2d.tool.rotation')} keys="O" onClick={() => store.setTool('rotation')} disabled={!canDraw} pressed={s.tool === 'rotation'} />
+          <Tool icon="point" label={t('screen.image-2d.tool.point')} keys="K" onClick={() => store.setTool('point')} disabled={!canDraw} pressed={s.tool === 'point'} />
           <Tool icon="select" label={t('screen.image-2d.tool.select')} keys="V, Ctrl+J" onClick={() => store.setTool('select')} pressed={s.tool === 'select'} />
           <hr />
           <Tool icon="editLabel" label={t('screen.image-2d.editLabel')} keys="Ctrl+E" onClick={() => store.editLabel([innerWidth / 2, innerHeight / 3])} disabled={!canEdit} />
