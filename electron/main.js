@@ -4,21 +4,24 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { registerAudioHandlers } from './audio-ipc.js';
-import { registerAudioLabelHandlers, registerMediaScheme } from './audio-labels-ipc.js';
+import { registerAudioLabelHandlers } from './audio-labels-ipc.js';
 import { registerClassMapHandlers } from './class-map-ipc.js';
 import { registerConvertHandlers } from './convert-ipc.js';
 import { registerFrameHandlers } from './frames-ipc.js';
 import { registerImage2dHandlers } from './image2d-ipc.js';
+import { registerMediaScheme } from './media-protocol.js';
+import { registerPc3dHandlers } from './pc3d-ipc.js';
 import { registerPointCloudHandlers } from './pointcloud-ipc.js';
 import { registerPreferenceHandlers } from './preference-ipc.js';
 import { registerPrelabelHandlers } from './prelabel-ipc.js';
 import { registerSemanticHandlers } from './semantic-ipc.js';
 import { registerTextLabelHandlers } from './text-labels-ipc.js';
 import { registerTimeSeriesHandlers } from './timeseries-ipc.js';
+import { registerVideoHandlers } from './video-ipc.js';
 import { registerVlmAgentHandlers } from './vlm-agent-ipc.js';
 
 const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
-registerMediaScheme(); // before ready: the audio editor streams sound through veri-media:
+registerMediaScheme(); // before ready: audio and video editors stream local media through veri-media:
 
 function createWindow() {
   // Electron defaults stay on: contextIsolation, sandbox, no nodeIntegration. The preload exposes only window.bridge.
@@ -51,10 +54,12 @@ app.whenReady().then(() => {
   registerImage2dHandlers();
   registerSemanticHandlers();
   registerAudioLabelHandlers();
+  registerVideoHandlers();
   registerTextLabelHandlers();
   registerTimeSeriesHandlers();
   registerVlmAgentHandlers();
   registerPreferenceHandlers();
+  registerPc3dHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

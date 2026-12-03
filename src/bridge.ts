@@ -783,6 +783,297 @@ export interface PrefBridge {
   predict(sessionId: number, index: number): Promise<PrefSuggestion>;
 }
 
+/** Video editor (module video: temporal action, object tracking, spatiotemporal). */
+export type VideoTask = 'temporal-action' | 'event' | 'tracking' | 'spatiotemporal' | 'video-classification';
+export type VideoExportFormat = 'activitynet' | 'segments-csv' | 'per-frame' | 'mot' | 'cvat' | 'ava' | 'jsonl';
+export type VideoBox = [number, number, number, number];
+
+export interface VideoMeta {
+  name: string;
+  frames: number;
+  fps: number;
+  width: number;
+  height: number;
+  durationSec: number;
+  vfr: boolean;
+}
+
+export interface VideoStreamInfo extends VideoMeta {
+  codec: string;
+  pixFmt: string;
+  container: string;
+  startTime: number;
+  skippedPackets: number;
+  playable: boolean;
+}
+
+export interface VideoSegment {
+  id: string;
+  label: string;
+  start: number;
+  end: number;
+  note: string;
+  source: 'manual' | 'auto';
+  review: 'accepted' | 'pending';
+  score?: number;
+}
+
+export interface VideoEvent {
+  id: string;
+  label: string;
+  frame: number;
+  note?: string;
+  source: 'manual' | 'auto';
+  review: 'accepted' | 'pending';
+  score?: number;
+}
+
+export interface VideoTrackKeyframe {
+  frame: number;
+  box: VideoBox;
+  outside: boolean;
+  occluded: boolean;
+}
+
+export interface VideoTrackAction {
+  id: string;
+  label: string;
+  start: number;
+  end: number;
+  source?: 'manual' | 'auto';
+  review?: 'accepted' | 'pending';
+  score?: number;
+}
+
+export interface VideoTrack {
+  id: number;
+  label: string;
+  source: 'manual' | 'auto';
+  review: 'accepted' | 'pending';
+  score?: number;
+  keyframes: VideoTrackKeyframe[];
+  actions: VideoTrackAction[];
+}
+
+export interface VideoVocabulary {
+  videoLabels: string[];
+  segmentLabels: string[];
+  eventLabels: string[];
+  trackLabels: string[];
+  actionLabels: string[];
+}
+
+export interface VideoFolder {
+  folderId: number;
+  name: string;
+  files: { rel: string; labeled: boolean }[];
+  truncated: boolean;
+  vocab: VideoVocabulary;
+}
+
+export interface VideoLabels {
+  stamp: string | null;
+  video: VideoMeta | null;
+  videoLabels: string[];
+  segments: VideoSegment[];
+  events: VideoEvent[];
+  tracks: VideoTrack[];
+  kept: { segments: number; events: number; tracks: number; keyframes: number; actions: number };
+}
+
+export interface OpenedVideo {
+  info: VideoStreamInfo;
+  pts: Float64Array<ArrayBuffer>;
+  labels: VideoLabels | { error: string };
+  mediaUrl: string;
+  proxyUrl: string | null;
+}
+
+export interface VideoEdit {
+  stamp: string | null;
+  videoLabels: string[];
+  segments: VideoSegment[];
+  events: VideoEvent[];
+  tracks: VideoTrack[];
+}
+
+export interface VideoHookInfo {
+  schemaVersion: 1;
+  modelId: string;
+  modelVersion: string;
+  runtime?: string;
+  tasks: VideoTask[];
+}
+
+export interface VideoPredictionResult {
+  videoLabels: string[];
+  segments: Omit<VideoSegment, 'id'>[];
+  events: Omit<VideoEvent, 'id'>[];
+  tracks: VideoTrack[];
+  dropped: number;
+}
+
+export interface VideoExportResult {
+  dir: string;
+  written: string[];
+  files: number;
+  segments: number;
+  events: number;
+  tracks: number;
+  pending: number;
+  openEndedTracks: number;
+  skipped: number;
+}
+
+export interface VideoBridge {
+  pickFolder(): Promise<VideoFolder | null>;
+  open(folderId: number, index: number): Promise<OpenedVideo>;
+  save(folderId: number, index: number, edit: VideoEdit): Promise<{ stamp: string | null }>;
+  makeProxy(folderId: number, index: number): Promise<{ proxyUrl: string }>;
+  cancel(): Promise<void>;
+  export(folderId: number, formats?: VideoExportFormat[]): Promise<VideoExportResult | null>;
+  openOutput(): Promise<string>;
+  pickScript(filterName?: string): Promise<string | null>;
+  pickPython(filterName?: string): Promise<string | null>;
+  connect(options: { transport: 'http'; url: string } | { transport: 'stdio' }): Promise<VideoHookInfo>;
+  disconnect(): Promise<void>;
+  predict(folderId: number, index: number): Promise<VideoPredictionResult>;
+  onProgress(callback: (progress: { kind: 'open' | 'proxy' | 'export'; done: number, total: number }) => void): () => void;
+}
+
+/** 3D labeling editor (module pointcloud-3d: bbox-3d, segmentation-3d, mesh). */
+export type Pc3dKind = 'cloud' | 'mesh';
+export type Pc3dExportFormat =
+  | 'openpcdet'
+  | 'kitti'
+  | 'nuscenes'
+  | 'semantickitti'
+  | 'pointcept'
+  | 'ply-labels'
+  | 'mesh-ply'
+  | 'mesh-obj'
+  | 'mesh-npy';
+export type Pc3dVec3 = [number, number, number];
+
+export interface Pc3dClass {
+  id: number;
+  name: string;
+  color: string;
+}
+
+export interface Pc3dInstance {
+  id: number;
+  classId: number;
+}
+
+export interface Pc3dCuboid {
+  id: number;
+  label: string;
+  center: Pc3dVec3;
+  size: Pc3dVec3;
+  yaw: number;
+  score?: number;
+  source?: 'manual' | 'auto';
+  review?: 'accepted' | 'pending';
+  [key: string]: unknown;
+}
+
+export interface Pc3dFolderEntry {
+  name: string;
+  size: number;
+  labeled: boolean;
+}
+
+export interface Pc3dFolder {
+  folderId: number;
+  folderName: string;
+  kind: Pc3dKind;
+  files: Pc3dFolderEntry[];
+  truncated: boolean;
+  classes: Pc3dClass[] | null;
+  classesError: string | null;
+}
+
+export interface Pc3dCloud {
+  name: string;
+  rows: number;
+  origin: Pc3dVec3;
+  bounds: { min: Pc3dVec3; max: Pc3dVec3 };
+  positions: Float32Array<ArrayBuffer>;
+  hidden: Uint8Array<ArrayBuffer> | null;
+  intensity: Float32Array<ArrayBuffer> | null;
+  rgb: Uint8Array<ArrayBuffer> | null;
+  fields: string[];
+  cuboids: Pc3dCuboid[];
+  instances: Pc3dInstance[];
+  labels: Uint32Array<ArrayBuffer> | null;
+  stamp: string | null;
+  warnings: string[];
+  labelError?: string;
+}
+
+export interface Pc3dMesh {
+  name: string;
+  vertexCount: number;
+  faceCount: number;
+  triangleCount: number;
+  origin: Pc3dVec3;
+  bounds: { min: Pc3dVec3; max: Pc3dVec3 };
+  positions: Float32Array<ArrayBuffer>;
+  colors: Uint8Array<ArrayBuffer> | null;
+  faceStart: Uint32Array<ArrayBuffer>;
+  faceVerts: Uint32Array<ArrayBuffer>;
+  indices: Uint32Array<ArrayBuffer>;
+  triFace: Uint32Array<ArrayBuffer>;
+  warnings: string[];
+  instances: Pc3dInstance[];
+  labels: Uint32Array<ArrayBuffer> | null;
+  stamp: string | null;
+  labelError?: string;
+}
+
+export interface Pc3dCloudEdit {
+  cuboids: Pc3dCuboid[];
+  instances: Pc3dInstance[];
+  labels: Uint32Array | null;
+}
+
+export interface Pc3dMeshEdit {
+  instances: Pc3dInstance[];
+  labels: Uint32Array | null;
+}
+
+export interface Pc3dExportResult {
+  outDir: string;
+  written: Record<string, number>;
+  skipped: Record<string, number>;
+}
+
+export interface Pc3dBridge {
+  pickFolder(kind: Pc3dKind): Promise<Pc3dFolder | null>;
+  createClasses(folderId: number): Promise<Pc3dClass[]>;
+  saveClasses(folderId: number, classes: Pc3dClass[]): Promise<Pc3dClass[]>;
+  openCloud(folderId: number, index: number, binColumns?: 4 | 5): Promise<Pc3dCloud>;
+  saveCloud(
+    folderId: number,
+    index: number,
+    edit: Pc3dCloudEdit,
+    baseStamp: string | null,
+  ): Promise<{ stamp: string | null }>;
+  readCuboids(folderId: number, index: number): Promise<Pc3dCuboid[]>;
+  openMesh(folderId: number, index: number): Promise<Pc3dMesh>;
+  saveMesh(
+    folderId: number,
+    index: number,
+    edit: Pc3dMeshEdit,
+    baseStamp: string | null,
+  ): Promise<{ stamp: string | null }>;
+  export(folderId: number, formats: Pc3dExportFormat[]): Promise<Pc3dExportResult | null>;
+  openOutput(): Promise<string>;
+  cancel(): Promise<void>;
+  onProgress(callback: (progress: { phase: 'open' | 'export'; done: number; total: number }) => void): () => void;
+}
+
 export interface Bridge {
   pickAudioFolder(): Promise<AudioFolder | null>;
   openAudio(folderId: number, index: number): Promise<OpenedAudio>;
@@ -801,6 +1092,8 @@ export interface Bridge {
   tslab: TslabBridge;
   vlm: VlmBridge;
   pref: PrefBridge;
+  video: VideoBridge;
+  pc3d: Pc3dBridge;
   pickImageFolder(): Promise<ImageFolder | null>;
   openImage(folderId: number, index: number): Promise<OpenedImage>;
   saveLabels(

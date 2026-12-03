@@ -769,8 +769,11 @@ export default function PrefEditor({ t, lang }: { t: Translate; lang: Lang }) {
                     >
                       {t('screen.text-multimodal.pref.pickRubric')}
                     </button>
-                    <button type="button" className="pref-mini-btn" onClick={() => toggleRubric(false)}>
-                      ×
+                    <button type="button" className="pref-mini-btn"
+                      aria-label={t('screen.text-multimodal.pref.closeDrawer')}
+                      title={t('screen.text-multimodal.pref.closeDrawer')}
+                      onClick={() => toggleRubric(false)}>
+                      <span aria-hidden="true">×</span>
                     </button>
                   </div>
                 </div>
@@ -1109,8 +1112,11 @@ export default function PrefEditor({ t, lang }: { t: Translate; lang: Lang }) {
                           ? t('screen.text-multimodal.pref.editModeWrite')
                           : t('screen.text-multimodal.pref.editModePreview')}
                       </button>
-                      <button type="button" className="pref-mini-btn" onClick={() => toggleEditDrawer(false)}>
-                        ×
+                      <button type="button" className="pref-mini-btn"
+                      aria-label={t('screen.text-multimodal.pref.closeDrawer')}
+                      title={t('screen.text-multimodal.pref.closeDrawer')}
+                      onClick={() => toggleEditDrawer(false)}>
+                        <span aria-hidden="true">×</span>
                       </button>
                     </div>
                   </div>

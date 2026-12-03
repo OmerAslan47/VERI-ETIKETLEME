@@ -385,6 +385,7 @@ test('model hook: real HTTP server and Python stdio script validate info, predic
     }
   } finally {
     server.close();
-    await rm(dir, { recursive: true, force: true });
+    // The Python child can hold the folder for a moment after close on Windows (EBUSY): retry.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

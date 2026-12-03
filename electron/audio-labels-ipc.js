@@ -1,20 +1,17 @@
 // IPC for the audio editor (module `audio`). The chosen folder and its file paths stay here: the page sends a folder id
 // and a file index, and its regions, which are checked (audio-labels.js checkAudioEdit) before anything is written.
 // Playback streams the file through the veri-media: scheme with byte ranges, so it is never loaded whole into the page.
-import { BrowserWindow, app, dialog, ipcMain, protocol, shell } from 'electron';
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import {
-  AUDIO_MIME, byteRange, checkAudioEdit, checkAudioPrediction, exportAudioLabels, folderVocabulary, listAudio,
+  AUDIO_MIME, checkAudioEdit, checkAudioPrediction, exportAudioLabels, folderVocabulary, listAudio,
   readAudioLabels, validateAudioInfo, writeAudioLabels,
 } from './audio-labels.js';
 import { audioPeaks, detectSilences, probeAudio, soundSegments, spectrogramPng } from './audio.js';
 import { createUniqueDir } from './frames.js';
+import { MEDIA_SCHEME, registerMediaHost } from './media-protocol.js';
 import { checkHookUrl, httpHook, stdioHook } from './prelabel.js';
 
-const MEDIA_SCHEME = 'veri-media';
 const MAX_PEAKS = 4_000_000; // buckets per file (~16 MB): 1 ms each up to about an hour, coarser beyond
 const MAX_SPECTRUM_SEC = 600;
 const HOOK_TIMEOUT_MS = 30 * 60_000; // a model can need minutes for an hour of audio
@@ -110,39 +107,18 @@ function closeHook() {
   } catch {}
 }
 
-/** Must run before the app is ready: lets <audio> stream from veri-media: with seeking. */
-export function registerMediaScheme() {
-  protocol.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }]);
-}
-
 export function registerAudioLabelHandlers() {
   app.on('will-quit', closeHook);
 
-  // veri-media://audio/<folder id>/<file index>: the file's bytes, a Range request answered with 206.
-  protocol.handle(MEDIA_SCHEME, async (request) => {
-    const url = new URL(request.url);
-    const [, id, index] = url.pathname.split('/');
-    /** @type {{ file: string }} */
-    let entry;
-    let size;
-    try {
-      if (url.host !== 'audio') throw new Error('AUDIO_BAD_REQUEST');
-      entry = fileAt({ folderId: Number(id), index: Number(index) });
-      size = (await stat(entry.file)).size;
-    } catch {
-      return new Response(null, { status: 404 });
-    }
-    const range = byteRange(request.headers.get('range'), size);
-    if (range === 'unsatisfiable') return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
-    const { start, end } = range ?? { start: 0, end: size - 1 };
-    const headers = {
-      'Content-Type': AUDIO_MIME[path.extname(entry.file).toLowerCase()] ?? 'application/octet-stream',
-      'Content-Length': String(Math.max(0, end - start + 1)),
-      'Accept-Ranges': 'bytes',
-      ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
+  // veri-media://audio/<folder id>/<file index>: resolved by the shared media-protocol.js handler.
+  registerMediaHost('audio', (url) => {
+    const m = /^\/(\d+)\/(\d+)$/.exec(url.pathname);
+    if (!m) return null;
+    const entry = fileAt({ folderId: Number(m[1]), index: Number(m[2]) });
+    return {
+      file: entry.file,
+      mime: AUDIO_MIME[path.extname(entry.file).toLowerCase()] ?? 'application/octet-stream',
     };
-    const body = size > 0 ? /** @type {ReadableStream} */ (Readable.toWeb(createReadStream(entry.file, { start, end }))) : null;
-    return new Response(body, { status: range ? 206 : 200, headers });
   });
 
   handle('audiolab:pick-folder', async (event) => {

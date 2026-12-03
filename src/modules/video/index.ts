@@ -1,6 +1,6 @@
 import type { ModuleManifest } from '../types.ts';
 
-// TODO: İleride eklenecek: video etiketleme ekranı ve slot araçları.
+// Hazır: temporal-action, object-tracking, spatiotemporal.
 export default {
   id: 'video',
   category: 'labeling',

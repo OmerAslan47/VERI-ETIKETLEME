@@ -7,6 +7,7 @@ import {
   hitTsRegion,
   nextTsRegionId,
   parseTzOffsetMin,
+  snapToGrid,
   splitTsRegion,
   tsRowsFor,
   zoomTsAround,
@@ -91,4 +92,18 @@ test('calendar formatting with timezone offset, row ordering, and reserved id sk
   const rows = tsRowsFor([reg({ id: 'r1', start: 0, end: 1, label: 'b' })], 'a', ['a', 'b']);
   assert.deepEqual(rows, ['a', 'b']);
   assert.equal(nextTsRegionId([{ id: 'r1' }], ['r2']), 'r3');
+});
+
+test('snapToGrid rounds to whole ms / 1 µs and never leaves fractional file bounds', () => {
+  const lo = 1767225600000.4;
+  const hi = 1767225610000.6;
+  assert.equal(snapToGrid(1767225605000.7, lo, hi, 1), 1767225605001);
+  assert.equal(snapToGrid(lo, lo, hi, 1), 1767225600001);
+  assert.equal(snapToGrid(hi, lo, hi, 1), 1767225610000);
+  assert.equal(snapToGrid(0.0000004, 0.0000004, 10.0000006, 1e6), 0.000001);
+  assert.equal(snapToGrid(10.0000006, 0.0000004, 10.0000006, 1e6), 10);
+  assert.equal(snapToGrid(12.3456789, 0, 20, 1e6), 12.345679);
+  // No grid point inside the range: clamp only.
+  assert.equal(snapToGrid(0.5, 0.4, 0.6, 1), 0.5);
+  assert.equal(snapToGrid(0.9, 0.4, 0.6, 1), 0.6);
 });

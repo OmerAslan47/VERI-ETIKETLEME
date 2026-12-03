@@ -109,6 +109,12 @@ export default function TsTimeline({ t }: { t: Translate }) {
   const [roomH, setRoomH] = useState(0);
   const [view, setView] = useState<TsView>({ start: 0, pxPerUnit: 1 });
   const [preview, setPreview] = useState<TsRegion | null>(null);
+  // Latest drag preview, readable in pointerup before React has rendered the last pointermove.
+  const previewRef = useRef<TsRegion | null>(null);
+  const showPreview = (p: TsRegion | null) => {
+    previewRef.current = p;
+    setPreview(p);
+  };
   const [, redraw] = useState(0);
   const drag = useRef<Drag | null>(null);
   const overviewDrag = useRef(false);
@@ -703,7 +709,7 @@ export default function TsTimeline({ t }: { t: Translate }) {
     d.moved = true;
 
     if (d.kind === 'create') {
-      setPreview({
+      showPreview({
         id: '',
         kind: 'segment',
         start: Math.min(d.from, time),
@@ -721,24 +727,25 @@ export default function TsTimeline({ t }: { t: Translate }) {
     const dt = time - d.from;
     if (d.kind === 'point') {
       const t = Math.min(rangeEnd, Math.max(rangeStart, time));
-      setPreview({ ...r, start: t, end: t });
+      showPreview({ ...r, start: t, end: t });
     } else if (d.kind === 'body') {
       const shift = Math.min(Math.max(dt, rangeStart - r.start), rangeEnd - r.end);
-      setPreview({ ...r, start: r.start + shift, end: r.end + shift });
+      showPreview({ ...r, start: r.start + shift, end: r.end + shift });
     } else if (d.kind === 'start') {
       const eps = Math.max(span * 1e-6, mode === 'epoch_ms' ? 0.5 : 1e-6);
-      setPreview({ ...r, start: Math.min(time, r.end - eps) });
+      showPreview({ ...r, start: Math.min(time, r.end - eps) });
     } else {
       const eps = Math.max(span * 1e-6, mode === 'epoch_ms' ? 0.5 : 1e-6);
-      setPreview({ ...r, end: Math.max(time, r.start + eps) });
+      showPreview({ ...r, end: Math.max(time, r.start + eps) });
     }
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (drag.current) onPointerMove(e); // the release point counts, even without a pointermove there
     const d = drag.current;
     drag.current = null;
-    const p = preview;
-    setPreview(null);
+    const p = previewRef.current;
+    showPreview(null);
     if (!d) return;
     if (d.kind === 'create') {
       if (d.moved && p && p.end > p.start) store.addSegment(p.start, p.end, d.label);
@@ -785,7 +792,7 @@ export default function TsTimeline({ t }: { t: Translate }) {
             onPointerLeave={() => store.setCursorTime(null)}
             onPointerCancel={() => {
               drag.current = null;
-              setPreview(null);
+              showPreview(null);
             }}
           />
         </div>

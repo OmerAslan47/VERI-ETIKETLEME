@@ -187,9 +187,9 @@ async function readAsciiRecords(fh, offset, count, tokCount, chunkBytes, signal,
   if (row < count) throw new Error('PC_INVALID');
 }
 
-/** Reorders x, y, z first, normalizes intensity (preferring an exact 'intensity' field over aliases), and drops points with non-finite x, y or z.
- * @param {Field[]} raw @param {number} count @param {string[]} dropped @param {IgnoredFlag[]} ignored @returns {Cloud} */
-function finalizeCloud(raw, count, dropped, ignored) {
+/** Reorders x, y, z first, normalizes intensity (preferring an exact 'intensity' field over aliases), and drops points with non-finite x, y or z unless keepNonFinite is true.
+ * @param {Field[]} raw @param {number} count @param {string[]} dropped @param {IgnoredFlag[]} ignored @param {boolean} [keepNonFinite] @returns {Cloud} */
+function finalizeCloud(raw, count, dropped, ignored, keepNonFinite = false) {
   const xi = raw.findIndex((f) => f.name.toLowerCase() === 'x');
   const yi = raw.findIndex((f) => f.name.toLowerCase() === 'y');
   const zi = raw.findIndex((f) => f.name.toLowerCase() === 'z');
@@ -206,20 +206,20 @@ function finalizeCloud(raw, count, dropped, ignored) {
   const xd = fields[0].data, yd = fields[1].data, zd = fields[2].data;
   let kept = 0;
   for (let i = 0; i < count; i++) if (Number.isFinite(xd[i]) && Number.isFinite(yd[i]) && Number.isFinite(zd[i])) kept++;
-  if (kept < count) {
+  if (!keepNonFinite && kept < count) {
     for (const f of fields) {
       const dst = new TYPES[f.type].Ctor(kept), src = f.data;
       for (let i = 0, w = 0; i < count; i++) if (Number.isFinite(xd[i]) && Number.isFinite(yd[i]) && Number.isFinite(zd[i])) dst[w++] = src[i];
       f.data = dst;
     }
   }
-  return { count: kept, fields, dropped, nonFinite: count - kept, ignored };
+  return { count: keepNonFinite ? count : kept, fields, dropped, nonFinite: count - kept, ignored };
 }
 
 /** Shared reader for flat little-endian numeric matrices (.bin and .npy).
  * @param {FH} fh @param {number} offset @param {number} count @param {FieldType} type @param {string[]} names
- * @param {number} chunkBytes @param {AbortSignal | undefined} signal @param {((bytes: number) => void) | undefined} onBytes */
-async function readMatrix(fh, offset, count, type, names, chunkBytes, signal, onBytes) {
+ * @param {number} chunkBytes @param {AbortSignal | undefined} signal @param {((bytes: number) => void) | undefined} onBytes @param {boolean} keepNonFinite */
+async function readMatrix(fh, offset, count, type, names, chunkBytes, signal, onBytes, keepNonFinite) {
   const { Ctor, size: sz, get } = TYPES[type], cols = names.length, recBytes = cols * sz;
   /** @type {Field[]} */
   const fields = names.map((name) => ({ name, type, data: new Ctor(count) }));
@@ -229,11 +229,11 @@ async function readMatrix(fh, offset, count, type, names, chunkBytes, signal, on
       for (let c = 0; c < cols; c++) fields[c].data[idx] = get(dv, base + c * sz, true);
     }
   });
-  return finalizeCloud(fields, count, [], []);
+  return finalizeCloud(fields, count, [], [], keepNonFinite);
 }
 
-/** @param {FH} fh @param {number} size @param {number} chunkBytes @param {AbortSignal | undefined} signal @param {((bytes: number) => void) | undefined} onBytes */
-async function readNpy(fh, size, chunkBytes, signal, onBytes) {
+/** @param {FH} fh @param {number} size @param {number} chunkBytes @param {AbortSignal | undefined} signal @param {((bytes: number) => void) | undefined} onBytes @param {boolean} keepNonFinite */
+async function readNpy(fh, size, chunkBytes, signal, onBytes, keepNonFinite) {
   const head = await readExact(fh, 0, Math.min(size, HEAD_MAX), signal);
   if (head.length < 10 || !head.subarray(0, 6).equals(NPY_MAGIC) || head[6] === 0) throw new Error('PC_INVALID');
   const major = head[6];
@@ -257,11 +257,11 @@ async function readNpy(fh, size, chunkBytes, signal, onBytes) {
   const type = descr === '<f4' ? 'float32' : 'float64';
   if (size !== dataOffset + nums[0] * nums[1] * TYPES[type].size) throw new Error('PC_INVALID');
   onBytes?.(dataOffset);
-  return readMatrix(fh, dataOffset, nums[0], type, Array.from({ length: nums[1] }, (_, c) => ['x', 'y', 'z', 'intensity'][c] ?? `col${c}`), chunkBytes, signal, onBytes);
+  return readMatrix(fh, dataOffset, nums[0], type, Array.from({ length: nums[1] }, (_, c) => ['x', 'y', 'z', 'intensity'][c] ?? `col${c}`), chunkBytes, signal, onBytes, keepNonFinite);
 }
 
-/** @param {FH} fh @param {number} size @param {number} chunkBytes @param {AbortSignal | undefined} signal @param {((bytes: number) => void) | undefined} onBytes */
-async function readPcd(fh, size, chunkBytes, signal, onBytes) {
+/** @param {FH} fh @param {number} size @param {number} chunkBytes @param {AbortSignal | undefined} signal @param {((bytes: number) => void) | undefined} onBytes @param {boolean} keepNonFinite */
+async function readPcd(fh, size, chunkBytes, signal, onBytes, keepNonFinite) {
   const head = await readExact(fh, 0, Math.min(size, HEAD_MAX), signal);
   /** @type {Record<string, string[]>} */
   const meta = {};
@@ -375,11 +375,11 @@ async function readPcd(fh, size, chunkBytes, signal, onBytes) {
       for (let r = 0; r < recs; r++) for (const p of active) p.bin(dv, r * recBytes + p.offset, start + r);
     });
   }
-  return finalizeCloud(fields, count, dropped, ignored);
+  return finalizeCloud(fields, count, dropped, ignored, keepNonFinite);
 }
 
-/** @param {FH} fh @param {number} size @param {number} chunkBytes @param {AbortSignal | undefined} signal @param {((bytes: number) => void) | undefined} onBytes */
-async function readPly(fh, size, chunkBytes, signal, onBytes) {
+/** @param {FH} fh @param {number} size @param {number} chunkBytes @param {AbortSignal | undefined} signal @param {((bytes: number) => void) | undefined} onBytes @param {boolean} keepNonFinite */
+async function readPly(fh, size, chunkBytes, signal, onBytes, keepNonFinite) {
   const head = await readExact(fh, 0, Math.min(size, HEAD_MAX), signal);
   let first = true, format = '';
   /** @type {{ name: string, count: number, props: { name: string, type: FieldType }[], hasList: boolean }[]} */
@@ -438,13 +438,13 @@ async function readPly(fh, size, chunkBytes, signal, onBytes) {
       }
     });
   }
-  return finalizeCloud(fields, count, [], ignored);
+  return finalizeCloud(fields, count, [], ignored, keepNonFinite);
 }
 
 /** Reads a point cloud frame (.bin, .npy, .pcd, .ply) into the intermediate model.
- * @param {string} file @param {{ binColumns?: 4 | 5, chunkBytes?: number, signal?: AbortSignal, onBytes?: (bytes: number) => void }} [options]
+ * @param {string} file @param {{ binColumns?: 4 | 5, chunkBytes?: number, keepNonFinite?: boolean, signal?: AbortSignal, onBytes?: (bytes: number) => void }} [options]
  * @returns {Promise<Cloud>} */
-export async function readPointCloud(file, { binColumns = 4, chunkBytes = DEFAULT_CHUNK, signal, onBytes } = {}) {
+export async function readPointCloud(file, { binColumns = 4, chunkBytes = DEFAULT_CHUNK, keepNonFinite = false, signal, onBytes } = {}) {
   checkAbort(signal);
   const ext = path.extname(file).toLowerCase();
   if (!EXT_SET.has(ext)) throw new Error('PC_UNSUPPORTED');
@@ -455,11 +455,11 @@ export async function readPointCloud(file, { binColumns = 4, chunkBytes = DEFAUL
       if (binColumns !== 4 && binColumns !== 5) throw new Error('PC_UNSUPPORTED');
       if (size % (binColumns * 4) !== 0) throw new Error('PC_BIN_SIZE');
       const names = binColumns === 5 ? ['x', 'y', 'z', 'intensity', 'ring'] : ['x', 'y', 'z', 'intensity'];
-      return await readMatrix(fh, 0, size / (binColumns * 4), 'float32', names, chunkBytes, signal, onBytes);
+      return await readMatrix(fh, 0, size / (binColumns * 4), 'float32', names, chunkBytes, signal, onBytes, keepNonFinite);
     }
-    if (ext === '.npy') return await readNpy(fh, size, chunkBytes, signal, onBytes);
-    if (ext === '.pcd') return await readPcd(fh, size, chunkBytes, signal, onBytes);
-    return await readPly(fh, size, chunkBytes, signal, onBytes);
+    if (ext === '.npy') return await readNpy(fh, size, chunkBytes, signal, onBytes, keepNonFinite);
+    if (ext === '.pcd') return await readPcd(fh, size, chunkBytes, signal, onBytes, keepNonFinite);
+    return await readPly(fh, size, chunkBytes, signal, onBytes, keepNonFinite);
   } catch (err) {
     if (err instanceof RangeError) throw new Error('PC_TOO_LARGE');
     throw err;

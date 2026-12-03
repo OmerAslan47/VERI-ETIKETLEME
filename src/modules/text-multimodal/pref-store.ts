@@ -15,7 +15,7 @@ import {
   type PrefSuggestion,
 } from '../../bridge.ts';
 import type { Key } from '../../i18n/index.ts';
-import { registerCloseGuard } from './close-guard.ts';
+import { registerCloseGuard } from '../../close-guard.ts';
 
 export type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
 export type SidePanelTab = 'items' | 'hook' | 'export';
@@ -984,11 +984,14 @@ export async function predictCurrentItem() {
   const sess = state.session;
   if (!sess || !state.hookInfo || state.readOnly) return;
   const index = state.index;
+  // Another record or dataset is open or loading, or the record became read-only, while the model ran: the
+  // suggestion (or its error) belongs to nothing on screen.
+  const stale = () =>
+    state.session?.sessionId !== sess.sessionId || state.index !== index || state.loadingItem || state.readOnly !== null;
   setState({ hookBusy: true, hookError: null });
   try {
     const sug = await bridge.pref.predict(sess.sessionId, index);
-    // Another record (or dataset) was opened while the model ran: the suggestion belongs to the old one.
-    if (state.session?.sessionId !== sess.sessionId || state.index !== index) return setState({ hookBusy: false });
+    if (stale()) return setState({ hookBusy: false });
     const candIds = new Set(state.candidates.map((c) => c.id));
     let nextDecision: string | null = state.decision;
     let nextWinnerId: string | null = state.winnerId;
@@ -1030,7 +1033,7 @@ export async function predictCurrentItem() {
     setState({
       hookBusy: false,
       hookInfo: fatal ? null : state.hookInfo,
-      hookError: { key: parsed.key, detail: parsed.detail },
+      ...(stale() ? {} : { hookError: { key: parsed.key, detail: parsed.detail } }),
     });
   }
 }

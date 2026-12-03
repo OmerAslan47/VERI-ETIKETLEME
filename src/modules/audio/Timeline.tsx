@@ -45,6 +45,12 @@ export default function Timeline({ t, maxHz }: { t: Translate; maxHz: number | n
   const [width, setWidth] = useState(0);
   const [view, setView] = useState<View>({ start: 0, pxPerSec: 1 });
   const [preview, setPreview] = useState<AudioRegion | null>(null);
+  // Latest drag preview, readable in pointerup before React has rendered the last pointermove.
+  const previewRef = useRef<AudioRegion | null>(null);
+  const showPreview = (p: AudioRegion | null) => {
+    previewRef.current = p;
+    setPreview(p);
+  };
   const [spec, setSpec] = useState<{ bitmap: ImageBitmap; start: number; end: number } | null>(null);
   const [specNote, setSpecNote] = useState<'loading' | 'tooLong' | 'failed' | null>(null);
   const [, redraw] = useState(0);
@@ -326,22 +332,23 @@ export default function Timeline({ t, maxHz }: { t: Translate; maxHz: number | n
     d.moved = true;
     if (d.kind === 'create') {
       const row = d.row ?? s.active ?? { lane: 'speech' as const, label: s.vocab.speech[0] ?? 'SPEAKER_00' };
-      return setPreview({ id: '', lane: row.lane, label: row.label, start: Math.min(d.from, time), end: Math.max(d.from, time), text: '', emotion: '', tags: [], source: 'manual', review: 'accepted' });
+      return showPreview({ id: '', lane: row.lane, label: row.label, start: Math.min(d.from, time), end: Math.max(d.from, time), text: '', emotion: '', tags: [], source: 'manual', review: 'accepted' });
     }
     const r = d.region;
     const dt = time - d.from;
     if (d.kind === 'body') {
       const shift = Math.min(Math.max(dt, -r.start), duration - r.end);
-      setPreview({ ...r, start: r.start + shift, end: r.end + shift });
-    } else if (d.kind === 'start') setPreview({ ...r, start: Math.min(time, r.end - 0.01) });
-    else setPreview({ ...r, end: Math.max(time, r.start + 0.01) });
+      showPreview({ ...r, start: r.start + shift, end: r.end + shift });
+    } else if (d.kind === 'start') showPreview({ ...r, start: Math.min(time, r.end - 0.01) });
+    else showPreview({ ...r, end: Math.max(time, r.start + 0.01) });
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (drag.current) onPointerMove(e); // the release point counts, even without a pointermove there
     const d = drag.current;
     drag.current = null;
-    const p = preview;
-    setPreview(null);
+    const p = previewRef.current;
+    showPreview(null);
     if (!d || d.kind === 'seek') return;
     if (d.kind === 'create') {
       if (d.moved && p) store.addRegion(p.start, p.end, d.row ?? undefined);
@@ -380,7 +387,7 @@ export default function Timeline({ t, maxHz }: { t: Translate; maxHz: number | n
           onPointerUp={onPointerUp}
           onPointerCancel={() => {
             drag.current = null;
-            setPreview(null);
+            showPreview(null);
           }}
           onDoubleClick={onDoubleClick}
         />

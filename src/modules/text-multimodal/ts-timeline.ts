@@ -338,3 +338,15 @@ export function fmtYValue(v: number): string {
   if (abs >= 1) return v.toFixed(2);
   return v.toFixed(3);
 }
+
+/**
+ * Rounds a time to the axis grid (`steps` per unit: 1 for ms / sample index, 1e6 for seconds) without leaving
+ * [lo, hi]. File bounds can carry sub-ms (ISO) or >6-decimal fractions, and the main process drops a point outside
+ * them; when the range holds no grid point the value is only clamped.
+ */
+export function snapToGrid(v: number, lo: number, hi: number, steps: number): number {
+  let r = Math.round(v * steps) / steps;
+  if (r < lo) r = Math.ceil(lo * steps) / steps;
+  if (r > hi) r = Math.floor(hi * steps) / steps;
+  return r >= lo && r <= hi ? r : Math.min(hi, Math.max(lo, v));
+}

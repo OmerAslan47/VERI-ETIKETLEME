@@ -3785,5 +3785,875 @@ button.primary:where(:hover:not(:disabled)) {
   }
 }
 
+/* Video labeling editor (module video; logical properties only, stage & timeline stay ltr). */
+.video-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+  gap: 8px;
+  min-inline-size: 0;
+  align-items: start;
+}
+
+.video-workspace .text-side {
+  align-self: stretch;
+  contain: size;
+  min-block-size: 340px;
+}
+
+@media (max-width: 900px) {
+  .video-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .video-workspace .text-side {
+    block-size: 360px;
+  }
+}
+
+.video-main-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.video-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 100%;
+  min-block-size: 160px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #0b0e12;
+  overflow: hidden;
+}
+
+.video-element {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  max-inline-size: 100%;
+  max-block-size: 100%;
+  object-fit: contain;
+  cursor: pointer;
+}
+
+.video-box-layer {
+  position: absolute;
+  display: block;
+  touch-action: none;
+}
+
+.video-track-meta {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.video-stage-empty {
+  padding: 16px;
+  max-inline-size: 460px;
+  text-align: center;
+  color: #e8ecf1;
+}
+
+.video-proxy-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  text-align: start;
+}
+
+.video-proxy-box p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.video-proxy-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  inline-size: 100%;
+}
+
+.video-proxy-progress progress {
+  inline-size: 100%;
+}
+
+.video-frame-readout {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.video-vfr-badge,
+.video-proxy-badge {
+  display: inline-block;
+  padding-block: 1px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.video-vfr-badge {
+  border: 1px solid #b45309;
+  color: light-dark(#9a3412, #fdba74);
+  background: light-dark(#fef3c7, #3b2307);
+}
+
+.video-proxy-badge {
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.video-transport {
+  padding-block: 6px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+/* Dense icon/step buttons drop the global 44px minimum width while keeping aria-label + title. */
+.video-dense-btn {
+  min-inline-size: 0;
+  min-width: 0;
+  min-block-size: 30px;
+  padding-block: 2px;
+  padding-inline: 8px;
+}
+
+.video-reaction-field input,
+.video-step-field input {
+  inline-size: 68px;
+  min-inline-size: 0;
+  min-block-size: 30px;
+  padding-block: 2px;
+  padding-inline: 6px;
+  font-size: 12px;
+}
+
+.video-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.video-action-track {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-block: 4px 6px;
+  border-block-end: 1px solid var(--border);
+  min-inline-size: 0;
+}
+
+.video-action-track-head {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.video-action-track-head > .editor-item {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.video-action-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding-inline-start: 10px;
+  min-inline-size: 0;
+}
+
+.video-action-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-inline-size: 100%;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.video-action-check input {
+  min-block-size: auto;
+  min-height: auto;
+  min-inline-size: auto;
+  flex: none;
+}
+
+.video-live-chip {
+  border-color: var(--danger);
+  border-style: dashed;
+}
+
+.video-live-dot {
+  color: var(--danger);
+  font-size: 10px;
+}
+
+.video-live-banner {
+  margin: 0;
+  padding-block: 4px;
+  padding-inline: 8px;
+  border: 1px dashed var(--accent);
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.video-timeline-wrap {
+  min-inline-size: 0;
+}
+
+.video-timeline-scroll {
+  max-block-size: 200px;
+  overflow-y: auto;
+}
+
+.video-export-formats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block: 8px;
+}
+
+.video-export-formats .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.video-export-formats .check input {
+  min-block-size: auto;
+  min-height: auto;
+  flex: none;
+}
+
+/* 3D point cloud labeling editor (`pointcloud-3d`) — logical CSS properties only. */
+.pc3d-screen {
+  min-inline-size: 0;
+}
+
+.pc3d-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.pc3d-stub {
+  padding-block: 24px;
+  padding-inline: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  text-align: start;
+}
+
+.pc3d-stub h2 {
+  margin-block: 8px 4px;
+  font: 600 18px/1.25 var(--display);
+}
+
+.pc3d-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-block: 6px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-inline-size: 0;
+}
+
+.pc3d-btn {
+  min-inline-size: 0;
+  min-width: 0;
+  min-block-size: 32px;
+  min-height: 32px;
+  padding-block: 4px;
+  padding-inline: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.pc3d-btn[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pc3d-dense {
+  padding-inline: 10px;
+}
+
+.pc3d-pos {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pc3d-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.pc3d-inline select,
+.pc3d-inline input {
+  min-inline-size: 0;
+  min-block-size: 32px;
+  min-height: 32px;
+  padding-block: 2px;
+  padding-inline: 6px;
+  font-size: 13px;
+}
+
+.pc3d-ptsize {
+  inline-size: 54px;
+}
+
+.pc3d-toolbar .editor-save {
+  margin-inline-start: auto;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.pc3d-toolbar .editor-save.error {
+  color: var(--danger);
+}
+
+.pc3d-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pc3d-progress-row progress {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.pc3d-workspace {
+  display: grid;
+  grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) minmax(240px, 290px);
+  gap: 8px;
+  block-size: max(440px, calc(100vh - 165px));
+  min-inline-size: 0;
+}
+
+.pc3d-start,
+.pc3d-end {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+.pc3d-center {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.pc3d-view {
+  position: relative;
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 260px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #14191f;
+  overflow: hidden;
+}
+
+.pc3d-canvas {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.pc3d-canvas:active {
+  cursor: grabbing;
+}
+
+.pc3d-canvas.draw {
+  cursor: crosshair;
+}
+
+.pc3d-rubber {
+  position: absolute;
+  border: 1.5px dashed #5ad19a;
+  background: rgba(90, 209, 154, 0.16);
+  pointer-events: none;
+}
+
+.pc3d-view-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(16, 20, 26, 0.88);
+  color: #ff8b7e;
+  text-align: center;
+}
+
+.pc3d-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--muted);
+  min-inline-size: 0;
+}
+
+.pc3d-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block: 8px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-inline-size: 0;
+}
+
+.pc3d-panel-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.pc3d-files {
+  block-size: 150px;
+  min-block-size: 100px;
+}
+
+.pc3d-class-list,
+.pc3d-cuboid-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-block-size: 150px;
+  overflow-y: auto;
+  min-inline-size: 0;
+}
+
+.pc3d-class-list .editor-item,
+.pc3d-cuboid-list .editor-item {
+  inline-size: 100%;
+  min-block-size: 30px;
+  min-height: 30px;
+  padding-block: 3px;
+  padding-inline: 6px;
+  gap: 6px;
+}
+
+.pc3d-swatch {
+  inline-size: 10px;
+  block-size: 10px;
+  border-radius: 3px;
+  flex: none;
+}
+
+.pc3d-add-class {
+  display: flex;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.pc3d-add-class input {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 32px;
+  min-height: 32px;
+  padding-block: 2px;
+  padding-inline: 6px;
+  font-size: 13px;
+}
+
+.pc3d-badge-count,
+.pc3d-badge-empty {
+  margin-inline-start: auto;
+  padding-block: 1px;
+  padding-inline: 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.pc3d-badge-count {
+  background: var(--hover);
+  color: var(--muted);
+}
+
+.pc3d-badge-empty {
+  background: light-dark(#fee2e2, #451a1a);
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.pc3d-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+  min-inline-size: 0;
+}
+
+.pc3d-field select {
+  min-block-size: 32px;
+  min-height: 32px;
+  padding-block: 2px;
+  padding-inline: 6px;
+  font-size: 13px;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.pc3d-num-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.pc3d-num-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted);
+  min-inline-size: 0;
+}
+
+.pc3d-num-field span {
+  overflow-wrap: anywhere;
+}
+
+.pc3d-num-field input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 30px;
+  min-height: 30px;
+  padding-block: 2px;
+  padding-inline: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc3d-projs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.pc3d-proj {
+  position: relative;
+  inline-size: 100%;
+  block-size: 132px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #12161b;
+  overflow: hidden;
+  min-inline-size: 0;
+}
+
+.pc3d-proj canvas {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  touch-action: none;
+  cursor: move;
+}
+
+.pc3d-proj-badge {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-start: 6px;
+  padding-block: 1px;
+  padding-inline: 6px;
+  border-radius: 4px;
+  background: rgba(15, 20, 26, 0.78);
+  color: #e2e8f0;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+/* Narrow viewports (e.g. 800x560): stack 3D view on top and panels below to prevent horizontal overflow. */
+@media (max-width: 1120px) {
+  .pc3d-workspace {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    block-size: auto;
+  }
+
+  .pc3d-center {
+    grid-column: 1 / -1;
+    order: -1;
+  }
+
+  .pc3d-view {
+    block-size: 300px;
+  }
+
+  .pc3d-start,
+  .pc3d-end {
+    overflow-y: visible;
+  }
+}
+
+/* 3D point segmentation overlay & panels (`pointcloud-3d` / `segmentation-3d`) */
+.pc3d-overlay {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.pc3d-sel-shape {
+  fill: rgba(90, 209, 154, 0.18);
+  stroke: #5ad19a;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+}
+
+.pc3d-sel-shape.erase {
+  fill: rgba(255, 107, 107, 0.18);
+  stroke: #ff6b6b;
+}
+
+.pc3d-brush-cursor {
+  fill: rgba(90, 209, 154, 0.12);
+  stroke: #5ad19a;
+  stroke-width: 1.5;
+}
+
+.pc3d-brush-cursor.erase {
+  fill: rgba(255, 107, 107, 0.14);
+  stroke: #ff6b6b;
+}
+
+.pc3d-range {
+  inline-size: 76px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 24px;
+  min-height: 24px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.pc3d-range-full {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 24px;
+  min-height: 24px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.pc3d-key-hint {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.pc3d-seg-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.pc3d-zclip-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+  min-inline-size: 0;
+}
+
+.pc3d-zclip-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.pc3d-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.pc3d-instance-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-block-size: 120px;
+  overflow-y: auto;
+  min-inline-size: 0;
+}
+
+.pc3d-instance-list .editor-item {
+  inline-size: 100%;
+  min-block-size: 28px;
+  min-height: 28px;
+  padding-block: 3px;
+  padding-inline: 6px;
+  gap: 6px;
+}
+
+.pc3d-instance-list .editor-item[aria-pressed='true'],
+.pc3d-class-list .editor-item[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+/* 3D export panel (`pointcloud-3d`, all three slots) — logical CSS properties only */
+.pc3d-export-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block: 8px;
+  padding-inline: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-inline-size: 0;
+}
+
+.pc3d-export-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.pc3d-export-formats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  min-inline-size: 0;
+}
+
+.pc3d-export-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.pc3d-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.pc3d-export-progress {
+  flex: 1;
+  min-inline-size: 120px;
+}
+
+.pc3d-export-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block: 6px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+  min-inline-size: 0;
+}
+
+.pc3d-export-result-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.pc3d-export-counts,
+.pc3d-export-skips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-inline-size: 0;
+}
+
+.pc3d-export-counts li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+
 
 

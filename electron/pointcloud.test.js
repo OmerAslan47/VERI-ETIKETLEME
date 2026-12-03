@@ -733,3 +733,33 @@ test('finalizeCloud prefers exact intensity (any case) over earlier alias and ke
   assert.deepEqual(col(cloudUpper, 'i'), [5]);
   assert.deepEqual(col(cloudUpper, 'intensity'), [42]);
 });
+
+test('readPointCloud keepNonFinite preserves row order and still counts nonFinite', async () => {
+  const pcd = tmp('keep-nan.pcd');
+  writeFileSync(pcd, [
+    'VERSION 0.7', 'FIELDS x y z intensity', 'SIZE 4 4 4 4', 'TYPE F F F F',
+    'WIDTH 5', 'HEIGHT 1', 'DATA ascii',
+    '1 2 3 0.1', 'nan 2 3 0.2', '4 5 6 0.3', '7 inf 9 0.4', '10 11 12 0.5',
+  ].join('\n') + '\n');
+
+  // Default behavior drops non-finite rows
+  const dropped = await readPointCloud(pcd);
+  assert.equal(dropped.count, 3);
+  assert.equal(dropped.nonFinite, 2);
+  assert.deepEqual(col(dropped, 'x'), [1, 4, 10]);
+
+  // keepNonFinite keeps all 5 rows in original order
+  const kept = await readPointCloud(pcd, { keepNonFinite: true });
+  assert.equal(kept.count, 5);
+  assert.equal(kept.nonFinite, 2);
+  const xs = kept.fields[0].data;
+  const ys = kept.fields[1].data;
+  const ints = kept.fields[3].data;
+  assert.equal(xs[0], 1);
+  assert.ok(Number.isNaN(xs[1]));
+  assert.equal(xs[2], 4);
+  assert.equal(ys[3], Infinity);
+  assert.equal(xs[4], 10);
+  assert.equal(Math.round(ints[1] * 10), 2);
+  assert.equal(Math.round(ints[3] * 10), 4);
+});

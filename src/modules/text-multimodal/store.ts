@@ -12,7 +12,7 @@ import {
   type TextSpan,
 } from '../../bridge.ts';
 import type { Key } from '../../i18n/index.ts';
-import { registerCloseGuard } from './close-guard.ts';
+import { registerCloseGuard } from '../../close-guard.ts';
 import { nextId } from './ids.ts';
 import { buildOffsetTable, cpSlice, type OffsetTable } from './offsets.ts';
 

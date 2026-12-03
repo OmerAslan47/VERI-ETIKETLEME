@@ -13,13 +13,14 @@ import {
   type TsWindowData,
 } from '../../bridge.ts';
 import type { Key } from '../../i18n/index.ts';
-import { registerCloseGuard } from './close-guard.ts';
+import { registerCloseGuard } from '../../close-guard.ts';
 import {
   nextTsRegionId,
   splitTsRegion,
   type TsTimeDisplay,
   type TsTool,
   type TsYScaleMode,
+  snapToGrid,
 } from './ts-timeline.ts';
 
 export type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
@@ -465,16 +466,21 @@ export function setSeriesLabel(label: string | null) {
 
 // Pointer positions are fractional pixels: store whole milliseconds / sample indices, and seconds to 1 µs,
 // so the sidecar and exports do not carry float noise such as 1764583712345.6787.
-function snapTime(v: number): number {
+function snapTime(v: number, lo: number, hi: number): number {
+  return snapToGrid(v, lo, hi, gridSteps());
+}
+
+// Grid steps per axis unit: whole ms / sample indices, 1 µs on a seconds axis.
+function gridSteps(): number {
   const mode = state.timeAxis?.mode;
-  return mode === 'epoch_ms' || mode === 'index' ? Math.round(v) : Math.round(v * 1e6) / 1e6;
+  return mode === 'epoch_ms' || mode === 'index' ? 1 : 1e6;
 }
 
 export function addSegment(start: number, end: number, label?: string) {
   if (!editable() || !state.timeAxis) return;
   const { start: lo, end: hi } = state.timeAxis;
-  const s = snapTime(Math.max(lo, Math.min(start, end)));
-  const e = snapTime(Math.min(hi, Math.max(start, end)));
+  const s = snapTime(Math.max(lo, Math.min(start, end)), lo, hi);
+  const e = snapTime(Math.min(hi, Math.max(start, end)), lo, hi);
   if (!(e > s)) return;
   const lbl = (label ?? state.activeLabel ?? state.vocab.labels[0] ?? 'event').trim();
   if (!lbl || lbl.length > 256) return;
@@ -497,7 +503,7 @@ export function addSegment(start: number, end: number, label?: string) {
 export function addPoint(at: number, label?: string) {
   if (!editable() || !state.timeAxis) return;
   const { start: lo, end: hi } = state.timeAxis;
-  const t = snapTime(Math.min(hi, Math.max(lo, at)));
+  const t = snapTime(Math.min(hi, Math.max(lo, at)), lo, hi);
   const lbl = (label ?? state.activeLabel ?? state.vocab.labels[0] ?? 'event').trim();
   if (!lbl || lbl.length > 256) return;
   chooseLabel(lbl);
@@ -524,17 +530,16 @@ export function updateRegion(id: string, patch: Partial<Omit<TsRegion, 'id'>>) {
   const nextKind = patch.kind ?? existing.kind;
   let s = patch.start ?? existing.start;
   let e = patch.end ?? existing.end;
-  s = snapTime(Math.min(hi, Math.max(lo, s)));
-  e = snapTime(e);
+  s = snapTime(Math.min(hi, Math.max(lo, s)), lo, hi);
   if (nextKind === 'point') {
     e = s;
   } else {
-    e = Math.min(hi, Math.max(lo, e));
+    e = snapTime(Math.min(hi, Math.max(lo, e)), lo, hi);
     if (!(e > s)) {
-      // Converting point -> segment: give a small positive width inside file bounds
-      const delta = Math.max((hi - lo) * 0.01, state.timeAxis.mode === 'epoch_ms' ? 1 : 0.001);
-      e = snapTime(Math.min(hi, s + delta));
-      if (!(e > s)) s = Math.max(lo, e - delta);
+      // Converting point -> segment: give a small positive width inside file bounds (one grid step at least)
+      const delta = Math.max((hi - lo) * 0.01, 1 / gridSteps());
+      e = snapTime(Math.min(hi, s + delta), lo, hi);
+      if (!(e > s)) s = snapTime(Math.max(lo, e - delta), lo, hi);
       if (!(e > s)) return;
     }
   }
@@ -555,7 +560,7 @@ export function updateRegion(id: string, patch: Partial<Omit<TsRegion, 'id'>>) {
 export function splitSelected(at?: number) {
   const r = selectedRegion();
   if (!editable() || !r || r.kind !== 'segment') return;
-  const splitAt = snapTime(at !== undefined && at > r.start && at < r.end ? at : (r.start + r.end) / 2);
+  const splitAt = snapTime(at !== undefined && at > r.start && at < r.end ? at : (r.start + r.end) / 2, r.start, r.end);
   if (!(splitAt > r.start && splitAt < r.end)) return;
   const newId = nextTsRegionId(state.regions, state.reserved);
   const parts = splitTsRegion(r, splitAt, newId);

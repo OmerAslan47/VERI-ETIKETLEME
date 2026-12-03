@@ -20,7 +20,7 @@ import {
 } from '../../bridge.ts';
 import type { Key } from '../../i18n/index.ts';
 import { clampPoint, rectFrom, type Point } from '../image-2d/geometry.ts';
-import { registerCloseGuard } from './close-guard.ts';
+import { registerCloseGuard } from '../../close-guard.ts';
 import {
   extractRegionChips,
   insertRegionChip,
@@ -915,7 +915,11 @@ export async function connectHook(options: { transport: 'http'; url: string } | 
   }
 }
 
+// Bumped by every prediction and by disconnect: a reply that arrives after either belongs to nobody.
+let predictToken = 0;
+
 export async function disconnectHook() {
+  predictToken++;
   await bridge.vlm.disconnect().catch(() => {});
   set({ hook: null, work: null });
 }
@@ -924,6 +928,13 @@ export async function predictCurrent(task?: VlmTask, prompt?: string) {
   const { folder, index, mode, stepIndex, width, height, hook } = state;
   if (!folder || !hook || state.readOnly) return;
   const seq = nav;
+  const token = ++predictToken;
+  // Another item or mode was opened, or the hook was disconnected, while the model ran. Only the busy flag of
+  // this prediction is cleared, so a later connect or export keeps its own.
+  const stale = () => seq !== nav || token !== predictToken;
+  const dropStale = () => {
+    if (state.work === 'predict') set({ work: null });
+  };
   set({ work: 'predict', error: null, errorDetail: '', notice: null });
   try {
     const res = await bridge.vlm.predict(folder.folderId, index, {
@@ -933,8 +944,7 @@ export async function predictCurrent(task?: VlmTask, prompt?: string) {
       width: Math.max(1, width),
       height: Math.max(1, height),
     });
-    // Another item (or mode) was opened while the model ran: its suggestions belong to the old one.
-    if (seq !== nav) return set({ work: null });
+    if (stale()) return dropStale();
     let added = 0;
     if (mode === 'image-chat') {
       const nextRegions = [...state.regions];
@@ -978,6 +988,7 @@ export async function predictCurrent(task?: VlmTask, prompt?: string) {
           : { key: 'screen.text-multimodal.vlm.predictAdded', values: { added } },
     });
   } catch (err) {
+    if (stale()) return dropStale();
     const msg = String(err);
     const fatal = FATAL_HOOK.some((code) => msg.includes(`Error: ${code}`));
     set({

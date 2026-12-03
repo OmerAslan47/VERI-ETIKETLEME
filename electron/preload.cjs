@@ -262,4 +262,68 @@ contextBridge.exposeInMainWorld('bridge', {
     /** @param {number} sessionId @param {number} index */
     predict: (sessionId, index) => ipcRenderer.invoke('pref:hook-predict', { sessionId, index }),
   },
+
+  // Video editor (module video: temporal action, tracking, spatiotemporal): never passes file paths.
+  video: {
+    pickFolder: () => ipcRenderer.invoke('video:pick-folder'),
+    /** @param {number} folderId @param {number} index */
+    open: (folderId, index) => ipcRenderer.invoke('video:open', { folderId, index }),
+    /** @param {number} folderId @param {number} index @param {unknown} edit */
+    save: (folderId, index, edit) => ipcRenderer.invoke('video:save', { folderId, index, edit }),
+    /** @param {number} folderId @param {number} index */
+    makeProxy: (folderId, index) => ipcRenderer.invoke('video:make-proxy', { folderId, index }),
+    cancel: () => ipcRenderer.invoke('video:cancel'),
+    /** @param {number} folderId @param {string[]} [formats] */
+    export: (folderId, formats) => ipcRenderer.invoke('video:export', { folderId, formats }),
+    openOutput: () => ipcRenderer.invoke('video:open-output'),
+    /** @param {string} [filterName] */
+    pickScript: (filterName) => ipcRenderer.invoke('video:hook-pick-script', filterName),
+    /** @param {string} [filterName] */
+    pickPython: (filterName) => ipcRenderer.invoke('video:hook-pick-python', filterName),
+    /** @param {{ transport: 'http' | 'stdio', url?: string }} options */
+    connect: (options) => ipcRenderer.invoke('video:hook-connect', options),
+    disconnect: () => ipcRenderer.invoke('video:hook-disconnect'),
+    /** @param {number} folderId @param {number} index */
+    predict: (folderId, index) => ipcRenderer.invoke('video:hook-predict', { folderId, index }),
+    /** @param {(progress: { kind: 'open' | 'proxy' | 'export', done: number, total: number }) => void} callback */
+    onProgress: (callback) => {
+      /** @param {unknown} _event @param {{ kind: 'open' | 'proxy' | 'export', done: number, total: number }} progress */
+      const listener = (_event, progress) => callback(progress);
+      ipcRenderer.on('video:progress', listener);
+      return () => ipcRenderer.removeListener('video:progress', listener);
+    },
+  },
+
+  // 3D labeling editor (module pointcloud-3d: bbox-3d, segmentation-3d, mesh): never passes file paths.
+  pc3d: {
+    /** @param {'cloud' | 'mesh'} kind */
+    pickFolder: (kind) => ipcRenderer.invoke('pc3d:pick-folder', kind),
+    /** @param {number} folderId */
+    createClasses: (folderId) => ipcRenderer.invoke('pc3d:create-classes', { folderId }),
+    /** @param {number} folderId @param {unknown} classes */
+    saveClasses: (folderId, classes) => ipcRenderer.invoke('pc3d:save-classes', { folderId, classes }),
+    /** @param {number} folderId @param {number} index @param {4 | 5} [binColumns] */
+    openCloud: (folderId, index, binColumns) => ipcRenderer.invoke('pc3d:open-cloud', { folderId, index, binColumns }),
+    /** @param {number} folderId @param {number} index @param {unknown} edit @param {string | null} baseStamp */
+    saveCloud: (folderId, index, edit, baseStamp) =>
+      ipcRenderer.invoke('pc3d:save-cloud', { folderId, index, edit, baseStamp }),
+    /** @param {number} folderId @param {number} index */
+    readCuboids: (folderId, index) => ipcRenderer.invoke('pc3d:read-cuboids', { folderId, index }),
+    /** @param {number} folderId @param {number} index */
+    openMesh: (folderId, index) => ipcRenderer.invoke('pc3d:open-mesh', { folderId, index }),
+    /** @param {number} folderId @param {number} index @param {unknown} edit @param {string | null} baseStamp */
+    saveMesh: (folderId, index, edit, baseStamp) =>
+      ipcRenderer.invoke('pc3d:save-mesh', { folderId, index, edit, baseStamp }),
+    /** @param {number} folderId @param {string[]} formats */
+    export: (folderId, formats) => ipcRenderer.invoke('pc3d:export', { folderId, formats }),
+    openOutput: () => ipcRenderer.invoke('pc3d:open-output'),
+    cancel: () => ipcRenderer.invoke('pc3d:cancel'),
+    /** @param {(progress: { phase: 'open' | 'export', done: number, total: number }) => void} callback */
+    onProgress: (callback) => {
+      /** @param {unknown} _event @param {{ phase: 'open' | 'export', done: number, total: number }} progress */
+      const listener = (_event, progress) => callback(progress);
+      ipcRenderer.on('pc3d:progress', listener);
+      return () => ipcRenderer.removeListener('pc3d:progress', listener);
+    },
+  },
 });

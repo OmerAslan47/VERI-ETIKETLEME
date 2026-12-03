@@ -1,5 +1,5 @@
-// Shared beforeunload coordinator for text-multimodal editors (NER + TimeSeries).
-// Ensures pending edits in BOTH editors are saved before closing the window, without racing close() calls.
+// Shared beforeunload coordinator for editors (text-multimodal, video, etc.).
+// Ensures pending edits across all active editors are saved before closing the window, without racing close() calls.
 // If any save fails (state.save === 'error'), its hasDirty() returns false on the second close attempt so the user can still quit.
 
 export interface CloseGuard {
