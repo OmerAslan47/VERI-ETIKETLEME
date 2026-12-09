@@ -129,21 +129,22 @@ describe('src/modules/text-multimodal/markdown.ts', () => {
     }
   });
 
-  it('processes 100 KB unclosed code blocks and pathological inline delimiters in linear time (< 250 ms)', () => {
-    // Alone this takes ~16 ms; npm test runs files in parallel and was measured at 72 ms. A quadratic parser takes seconds on 100 KB.
+  it('processes 100 KB unclosed code blocks and pathological inline delimiters in linear time (< 1000 ms)', () => {
+    // Alone this takes ~16-50 ms; npm test runs files in parallel and was measured at 72-322 ms (2026-12-09, a loaded
+    // machine). A quadratic parser takes seconds on 100 KB, so 1000 ms still catches it without failing on load.
     const unclosedFence = '```js\n' + 'const x = 1;\n'.repeat(8000);
     const t0 = performance.now();
     const ast1 = parseMarkdown(unclosedFence);
     const dt1 = performance.now() - t0;
     assert.equal(ast1.length, 1);
     assert.equal(ast1[0].type, 'code');
-    assert.ok(dt1 < 250, `unclosed 100KB code block took ${dt1.toFixed(1)} ms`);
+    assert.ok(dt1 < 1000, `unclosed 100KB code block took ${dt1.toFixed(1)} ms`);
 
     const badDelims = '*'.repeat(50_000) + '['.repeat(50_000);
     const t1 = performance.now();
     const inlines = parseInline(badDelims);
     const dt2 = performance.now() - t1;
     assert.ok(inlines.length >= 1);
-    assert.ok(dt2 < 250, `100KB pathological delimiters took ${dt2.toFixed(1)} ms`);
+    assert.ok(dt2 < 1000, `100KB pathological delimiters took ${dt2.toFixed(1)} ms`);
   });
 });

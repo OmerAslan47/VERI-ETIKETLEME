@@ -1,4 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import CollapseLayer from './CollapseLayer.tsx';
+import { loadSidebarState, saveSidebarState, type SidebarState } from './collapse.ts';
 import { LANGS, LOCALES, moduleKey, type Key, type Lang } from './i18n/index.ts';
 import { MODULES } from './modules/registry.ts';
 import { getAgentSnapshot, subscribeAgents, toggleAgentsEnabled } from './modules/routing/agents/agent-store.ts';
@@ -16,12 +18,20 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
   const [lang, setLang] = useState(initialLang);
   const [theme, setTheme] = useState(initialTheme);
   const [active, setActive] = useState(moduleFromHash);
+  const [sidebar, setSidebar] = useState<SidebarState>(() => loadSidebarState());
   const [intro, setIntro] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [leaving, setLeaving] = useState(false);
   const { settings: agentSettings } = useSyncExternalStore(subscribeAgents, getAgentSnapshot);
   const t = (key: Key) => LOCALES[lang][key];
   const handleSplashLeave = useCallback(() => setLeaving(true), []);
   const handleSplashDone = useCallback(() => setIntro(false), []);
+  const toggleSidebar = () => {
+    setSidebar((prev) => {
+      const next: SidebarState = prev === 'open' ? 'rail' : 'open';
+      saveSidebarState(next);
+      return next;
+    });
+  };
   // Only an explicit choice is saved, so an untouched app keeps using the system theme at startup.
   const chooseLang = (next: Lang) => {
     setLang(next);
@@ -44,6 +54,7 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
   const nextTheme = theme === 'dark' ? 'light' : 'dark';
   const themeLabel = t(nextTheme === 'dark' ? 'theme.toDark' : 'theme.toLight');
   const agentsToggleLabel = t(agentSettings.enabled ? 'screen.routing.toggleHide' : 'screen.routing.toggleShow');
+  const sidebarToggleLabel = t(sidebar === 'open' ? 'ui.sidebar.collapse' : 'ui.sidebar.expand');
   const showAgentLayer =
     !intro && agentSettings.enabled && (agentSettings.scope === 'everywhere' || active.id === 'routing');
   const appClass = leaving ? 'app app-enter' : intro ? 'app app-waiting' : 'app';
@@ -51,29 +62,64 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
   return (
     <>
       {intro && <Splash name={t('app.name')} onLeave={handleSplashLeave} onDone={handleSplashDone} />}
-      <div className={appClass}>
-        <aside className="sidebar">
-          <p className="brand">
-            <svg className="brand-mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-              <rect x="3" y="2" width="9" height="4" rx="1" fill="var(--accent)" />
-              <rect x="4" y="9" width="16" height="11" fill="none" stroke="var(--accent)" strokeWidth="2" />
-              <rect x="2" y="7" width="4" height="4" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
-              <rect x="18" y="7" width="4" height="4" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
-              <rect x="2" y="18" width="4" height="4" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
-              <rect x="18" y="18" width="4" height="4" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
-            </svg>
-            <span className="brand-name">{t('app.name')}</span>
-          </p>
+      <div className={appClass} data-sidebar={sidebar}>
+        <aside className="sidebar" id="app-sidebar">
+          <div className="brand-row">
+            <p className="brand">
+              <svg className="brand-mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+                <rect x="3" y="2" width="9" height="4" rx="1" fill="var(--accent)" />
+                <rect x="4" y="9" width="16" height="11" fill="none" stroke="var(--accent)" strokeWidth="2" />
+                <rect x="2" y="7" width="4" height="4" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
+                <rect x="18" y="7" width="4" height="4" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
+                <rect x="2" y="18" width="4" height="4" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
+                <rect x="18" y="18" width="4" height="4" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
+              </svg>
+              <span className="brand-name">{t('app.name')}</span>
+            </p>
+            <button
+              type="button"
+              className="sidebar-toggle"
+              aria-expanded={sidebar === 'open'}
+              aria-controls="app-sidebar"
+              aria-label={sidebarToggleLabel}
+              title={sidebarToggleLabel}
+              onKeyDown={(e) => {
+                if (e.key === ' ' || e.key === 'Enter' || e.code === 'Space' || e.code === 'NumpadEnter') {
+                  e.stopPropagation();
+                }
+              }}
+              onClick={toggleSidebar}
+            >
+              <svg className="collapse-chevron" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path
+                  d="M10 4L6 8l4 4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
           <nav aria-label={t('nav.label')}>
             {CATEGORIES.map((category) => (
               <section key={category}>
                 <h2>{t(`category.${category}`)}</h2>
-                {MODULES.filter((m) => m.category === category).map((m) => (
-                  <a key={m.id} href={`#/${m.id}`} aria-current={m.id === active.id ? 'page' : undefined}>
-                    <span aria-hidden="true">{m.icon}</span>
-                    {t(moduleKey(m.id, 'title'))}
-                  </a>
-                ))}
+                {MODULES.filter((m) => m.category === category).map((m) => {
+                  const title = t(moduleKey(m.id, 'title'));
+                  return (
+                    <a
+                      key={m.id}
+                      href={`#/${m.id}`}
+                      aria-current={m.id === active.id ? 'page' : undefined}
+                      title={title}
+                    >
+                      <span className="nav-icon" aria-hidden="true">{m.icon}</span>
+                      <span className="nav-label">{title}</span>
+                    </a>
+                  );
+                })}
               </section>
             ))}
           </nav>
@@ -125,6 +171,7 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
             <Placeholder key={active.id} manifest={active} t={t} />
           )}
         </main>
+        <CollapseLayer lang={lang} moduleId={active.id} />
       </div>
       {showAgentLayer && (
         <Suspense>
