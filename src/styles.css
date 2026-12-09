@@ -6812,6 +6812,629 @@ button.primary:where(:hover:not(:disabled)) {
   font-weight: 600;
 }
 
+/* Routing agent avatars: top toggle, bottom-floor overlay, animations and customization page. */
+.agents-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  padding-inline: 8px;
+}
+
+.agents-toggle[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.agents-toggle-icon {
+  display: block;
+}
+
+/* Physical bottom floor beside the sidebar: direction: ltr makes inset-inline-start physical left in all locales. */
+.agent-layer {
+  position: fixed;
+  inset-block-end: 0;
+  z-index: 500;
+  direction: ltr;
+  block-size: calc(var(--sprite-size, 48px) + 44px);
+  pointer-events: none;
+  overflow: visible;
+  user-select: none;
+}
+
+.agent {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-end: 2px;
+  inline-size: var(--sprite-size, 48px);
+  block-size: var(--sprite-size, 48px);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.agent.agent-hovered {
+  opacity: 0.35;
+}
+
+.agent-hop {
+  display: block;
+  transform-origin: center bottom;
+}
+
+.agent-flip {
+  display: block;
+}
+
+.agent-flip-left {
+  transform: scaleX(-1);
+}
+
+.agent-svg,
+.agent-emote-svg {
+  display: block;
+  image-rendering: pixelated;
+}
+
+.agent-legs-1 {
+  opacity: 0;
+}
+
+.agent-emote {
+  position: absolute;
+  inset-block-end: calc(100% + 4px);
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-block: 3px;
+  padding-inline: 4px;
+  border-radius: 6px;
+  border: 1px solid #94a3b8;
+  background: #f3f5f7;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}
+
+.agent-emote-bubble {
+  border-color: #1b1f24;
+  border-radius: 8px;
+  padding-block: 4px;
+  padding-inline: 6px;
+}
+
+.agent-emote-bubble::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  border-inline: 4px solid transparent;
+  border-block-start: 5px solid #1b1f24;
+}
+
+.agent-dust {
+  position: absolute;
+  inset-block-end: 2px;
+  display: flex;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.agent-dust-left {
+  inset-inline-end: calc(100% + 2px);
+}
+
+.agent-dust-right {
+  inset-inline-start: calc(100% + 2px);
+}
+
+.agent-dust-p1,
+.agent-dust-p2 {
+  display: block;
+  inline-size: 4px;
+  block-size: 4px;
+  background: var(--muted);
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-moving .agent-legs-0 {
+    animation: agent-leg-a var(--stride-dur, 320ms) steps(1, end) infinite;
+  }
+
+  .agent-moving .agent-legs-1 {
+    animation: agent-leg-b var(--stride-dur, 320ms) steps(1, end) infinite;
+  }
+
+  .agent-hop-normal {
+    animation: agent-jump-normal 760ms ease-in-out 1;
+  }
+
+  .agent-hop-hop {
+    animation: agent-jump-hop 480ms ease-in-out 1;
+  }
+
+  .agent-hop-double {
+    animation: agent-jump-double 1050ms ease-in-out 1;
+  }
+
+  .agent-hop-stomp {
+    animation: agent-jump-stomp 700ms ease-in-out 1;
+  }
+
+  .agent-sit {
+    transform: scale(1.08, 0.86);
+  }
+
+  .agent-dust-p1 {
+    animation: agent-dust-puff 420ms steps(3, end) infinite;
+  }
+
+  .agent-dust-p2 {
+    animation: agent-dust-puff 420ms steps(3, end) 180ms infinite;
+  }
+}
+
+@keyframes agent-leg-a {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes agent-leg-b {
+  0% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes agent-jump-normal {
+  0% {
+    transform: translateY(0) scale(1, 1);
+  }
+  14% {
+    transform: translateY(0) scale(1.18, 0.82);
+  }
+  30% {
+    transform: translateY(calc(-0.85 * var(--sprite-size, 48px))) scale(0.9, 1.12);
+  }
+  52% {
+    transform: translateY(calc(-1.5 * var(--sprite-size, 48px))) scale(0.96, 1.05);
+  }
+  76% {
+    transform: translateY(calc(-0.3 * var(--sprite-size, 48px))) scale(0.92, 1.1);
+  }
+  88% {
+    transform: translateY(0) scale(1.18, 0.82);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+@keyframes agent-jump-hop {
+  0% {
+    transform: translateY(0) scale(1, 1);
+  }
+  18% {
+    transform: translateY(0) scale(1.14, 0.86);
+  }
+  52% {
+    transform: translateY(calc(-0.85 * var(--sprite-size, 48px))) scale(0.93, 1.08);
+  }
+  84% {
+    transform: translateY(0) scale(1.14, 0.86);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+@keyframes agent-jump-double {
+  0% {
+    transform: translateY(0) scale(1, 1);
+  }
+  10% {
+    transform: translateY(0) scale(1.16, 0.84);
+  }
+  26% {
+    transform: translateY(calc(-1.2 * var(--sprite-size, 48px))) scale(0.92, 1.1);
+  }
+  46% {
+    transform: translateY(0) scale(1.16, 0.84);
+  }
+  56% {
+    transform: translateY(0) scale(1.16, 0.84);
+  }
+  74% {
+    transform: translateY(calc(-1.2 * var(--sprite-size, 48px))) scale(0.92, 1.1);
+  }
+  92% {
+    transform: translateY(0) scale(1.14, 0.86);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+@keyframes agent-jump-stomp {
+  0% {
+    transform: translateY(0) scale(1, 1);
+  }
+  18% {
+    transform: translateY(calc(-0.45 * var(--sprite-size, 48px))) scale(0.96, 1.06);
+  }
+  36% {
+    transform: translateY(0) scale(1.2, 0.8);
+  }
+  50% {
+    transform: translateY(0) scale(1, 1);
+  }
+  68% {
+    transform: translateY(calc(-0.45 * var(--sprite-size, 48px))) scale(0.96, 1.06);
+  }
+  86% {
+    transform: translateY(0) scale(1.2, 0.8);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+@keyframes agent-dust-puff {
+  0% {
+    opacity: 0.75;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.5);
+  }
+}
+
+/* Agents page (#/routing): stage, customization cards, global settings and planned slots. */
+.routing-screen {
+  max-inline-size: 920px;
+  padding-block: 28px 96px;
+  padding-inline: 20px;
+}
+
+.routing-stage-panel {
+  margin-block-start: 24px;
+  --sprite-size: 80px;
+}
+
+.routing-stage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-block-end: 14px;
+}
+
+.routing-stage-panel .routing-stage-head h2 {
+  margin: 0;
+}
+
+.routing-stage-head .hint {
+  margin: 0;
+}
+
+.routing-stage {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-around;
+  align-items: flex-end;
+  gap: 10px 6px;
+  padding-block: 10px 6px;
+  padding-inline: 4px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.routing-stage-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding-block: 8px;
+  padding-inline: 6px;
+  border-color: transparent;
+  background: transparent;
+  text-align: center;
+}
+
+.routing-stage-btn:where(:hover:not(:disabled)) {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.routing-stage-figure {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block-start: 30px;
+}
+
+.routing-stage-emote {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  block-size: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.routing-stage-emote .agent-emote {
+  position: static;
+  transform: none;
+}
+
+.routing-stage-name {
+  font-weight: 600;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.routing-stage-mood {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.routing-section {
+  margin-block-start: 28px;
+}
+
+.routing-section > h2 {
+  margin-block: 0 12px;
+}
+
+.routing-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
+}
+
+.routing-card {
+  margin-block-start: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-block: 16px 18px;
+  padding-inline: 18px;
+  min-inline-size: 0;
+}
+
+.routing-card-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-inline-size: 0;
+}
+
+.routing-card-preview {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 76px;
+  block-size: 76px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.routing-card-emote {
+  position: absolute;
+  inset-block-start: -10px;
+  inset-inline-end: -8px;
+  display: inline-flex;
+  padding: 2px 3px;
+  border-radius: 5px;
+  border: 1px solid #94a3b8;
+  background: #f3f5f7;
+}
+
+.routing-card-meta {
+  min-inline-size: 0;
+}
+
+.routing-card-meta h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.routing-card-meta .hint {
+  margin-block-start: 2px;
+  overflow-wrap: anywhere;
+}
+
+.routing-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.routing-field label,
+.routing-field-label {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.routing-field input[type='text'] {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.routing-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.routing-swatch {
+  min-inline-size: 30px;
+  min-block-size: 30px;
+  inline-size: 30px;
+  block-size: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 2px solid var(--border);
+}
+
+.routing-swatch[aria-pressed='true'] {
+  border-color: var(--surface);
+  box-shadow: 0 0 0 2px var(--text);
+}
+
+.routing-swatch-default {
+  inline-size: auto;
+  min-inline-size: 0;
+  padding-block: 4px;
+  padding-inline: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg);
+  font-size: 13px;
+  border-width: 1px;
+  border-color: var(--control-border);
+}
+
+.routing-swatch-default[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.routing-swatch-dot {
+  inline-size: 12px;
+  block-size: 12px;
+  border-radius: 999px;
+  flex: none;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+}
+
+.routing-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.routing-moods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.routing-mood-btn {
+  min-inline-size: 0;
+  min-block-size: 34px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.routing-mood-btn[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.routing-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.routing-radio-group {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.routing-radio-group legend {
+  padding: 0;
+  margin-block-end: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.routing-radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.routing-speed-row,
+.routing-meet-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.routing-speed-row label {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.routing-speed-row input[type='range'] {
+  flex: 1 1 140px;
+  max-inline-size: 240px;
+  min-inline-size: 0;
+  min-block-size: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+}
+
+.routing-speed-val {
+  min-inline-size: 3em;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.routing-planned {
+  margin-block-start: 28px;
+}
+
+.routing-planned h2 {
+  margin-block-start: 16px;
+}
+
+
 
 
 

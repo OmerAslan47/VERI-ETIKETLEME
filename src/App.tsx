@@ -1,12 +1,14 @@
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { LANGS, LOCALES, moduleKey, type Key, type Lang } from './i18n/index.ts';
 import { MODULES } from './modules/registry.ts';
+import { getAgentSnapshot, subscribeAgents, toggleAgentsEnabled } from './modules/routing/agents/agent-store.ts';
 import { CATEGORIES } from './modules/types.ts';
 import Placeholder from './Placeholder.tsx';
 import { applyLang, applyTheme, type Theme } from './prefs.ts';
 import { SCREENS } from './screens.ts';
 import Splash from './Splash.tsx';
 
+const AgentLayer = lazy(() => import('./modules/routing/agents/AgentLayer.tsx'));
 const moduleFromHash = () => MODULES.find((m) => location.hash === `#/${m.id}`) ?? MODULES[0];
 
 // Shell: sidebar menu grouped by category, language and theme controls, and the active module's screen.
@@ -16,6 +18,7 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
   const [active, setActive] = useState(moduleFromHash);
   const [intro, setIntro] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [leaving, setLeaving] = useState(false);
+  const { settings: agentSettings } = useSyncExternalStore(subscribeAgents, getAgentSnapshot);
   const t = (key: Key) => LOCALES[lang][key];
   const handleSplashLeave = useCallback(() => setLeaving(true), []);
   const handleSplashDone = useCallback(() => setIntro(false), []);
@@ -40,6 +43,9 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
   const Screen = SCREENS[active.id];
   const nextTheme = theme === 'dark' ? 'light' : 'dark';
   const themeLabel = t(nextTheme === 'dark' ? 'theme.toDark' : 'theme.toLight');
+  const agentsToggleLabel = t(agentSettings.enabled ? 'screen.routing.toggleHide' : 'screen.routing.toggleShow');
+  const showAgentLayer =
+    !intro && agentSettings.enabled && (agentSettings.scope === 'everywhere' || active.id === 'routing');
   const appClass = leaving ? 'app app-enter' : intro ? 'app app-waiting' : 'app';
 
   return (
@@ -82,6 +88,32 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
             <button type="button" onClick={() => chooseTheme(nextTheme)} aria-label={themeLabel} title={themeLabel}>
               {nextTheme === 'dark' ? '☾' : '☀'}
             </button>
+            <button
+              type="button"
+              className="agents-toggle"
+              aria-pressed={agentSettings.enabled}
+              aria-label={agentsToggleLabel}
+              title={agentsToggleLabel}
+              onClick={toggleAgentsEnabled}
+            >
+              <svg
+                className="agents-toggle-icon"
+                viewBox="0 0 16 16"
+                width="18"
+                height="18"
+                shapeRendering="crispEdges"
+                aria-hidden="true"
+              >
+                <rect x="4" y="3" width="8" height="2" fill="currentColor" />
+                <rect x="2" y="5" width="12" height="2" fill="currentColor" />
+                <rect x="2" y="7" width="2" height="2" fill="currentColor" />
+                <rect x="6" y="7" width="4" height="2" fill="currentColor" />
+                <rect x="12" y="7" width="2" height="2" fill="currentColor" />
+                <rect x="2" y="9" width="12" height="3" fill="currentColor" />
+                <rect x="4" y="12" width="2" height="2" fill="currentColor" />
+                <rect x="10" y="12" width="2" height="2" fill="currentColor" />
+              </svg>
+            </button>
           </div>
         </aside>
         <main className="content">
@@ -94,6 +126,11 @@ export default function App({ initialLang, initialTheme }: { initialLang: Lang; 
           )}
         </main>
       </div>
+      {showAgentLayer && (
+        <Suspense>
+          <AgentLayer activeModuleId={active.id} lang={lang} />
+        </Suspense>
+      )}
     </>
   );
 }

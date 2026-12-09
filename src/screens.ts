@@ -16,4 +16,5 @@ export const SCREENS: Partial<Record<string, LazyExoticComponent<ComponentType<S
   'marketplace': lazy(() => import('./modules/marketplace/Screen.tsx')),
   'quality': lazy(() => import('./modules/quality/Screen.tsx')),
   'versioning': lazy(() => import('./modules/versioning/Screen.tsx')),
+  'routing': lazy(() => import('./modules/routing/Screen.tsx')),
 };
