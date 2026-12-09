@@ -82,8 +82,15 @@ export function obbPoints({ cx, cy, w, h, angle }: Obb): Point[] {
   ]);
 }
 
-/** A rotation turned by delta radians around its center, canonical; other kinds come back unchanged. No bounds check. */
+/** A rotation (or a rectangle when delta !== 0, promoted to rotation) turned by delta radians around its center,
+ * canonical; other kinds (and a rectangle with delta === 0) come back unchanged. No bounds check. */
 export function rotateShape(shape: Shape, delta: number): Shape {
+  if (shape.kind === 'rectangle') {
+    if (delta === 0) return shape;
+    const [[x0, y0], [x1, y1]] = rectFrom(shape.points[0], shape.points[1]);
+    const base = obbPoints({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0, angle: 0 });
+    return rotateShape({ ...shape, kind: 'rotation', points: base }, delta);
+  }
   if (shape.kind !== 'rotation') return shape;
   const o = obbFrom(shape.points);
   const [cos, sin] = [Math.cos(delta), Math.sin(delta)];

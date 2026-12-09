@@ -208,7 +208,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
       ctx.stroke();
       if (selected) handles(ctx, pts, color);
       else dots(ctx, pts, color);
-      if (selected && shape.kind === 'rotation' && !st.readOnly && st.tool === 'select') knob(ctx, shape, color);
+      if (selected && (shape.kind === 'rotation' || shape.kind === 'rectangle') && !st.readOnly && st.tool === 'select') knob(ctx, shape, color);
       if (h.vertex?.id === shape.id && pts[h.vertex.index]) ring(ctx, pts[h.vertex.index], color);
     }
     // Keypoint skeleton edges (2 px, class colour) drawn under the points.
@@ -426,9 +426,9 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     ctx.stroke();
   }
 
-  /** The rotation handle of the selected oriented box: a stem from the middle of its top edge (p0–p1) and a knob. */
+  /** The rotation handle of the selected box or oriented box: a stem from the middle of its top edge (p0–p1) and a knob. */
   function knob(ctx: CanvasRenderingContext2D, shape: Shape, color: string) {
-    const [a, b] = shape.points;
+    const [a, b] = corners(shape);
     const [mx, my] = toScreen(view.current, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
     const [x, y] = toScreen(view.current, rotationHandle(shape, HANDLE / view.current.scale));
     ctx.beginPath();
@@ -524,11 +524,11 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     return { id: pick(visible, p)?.id ?? null, vertex: null };
   }
 
-  /** The selected oriented box when p is on its rotation handle. */
+  /** The selected box or oriented box when p is on its rotation handle. */
   function onKnob(p: Point): Shape | null {
     const st = store.getState();
     const shape = st.shapes.find((x) => x.id === st.selected);
-    if (shape?.kind !== 'rotation' || st.readOnly || st.tool !== 'select' || st.hidden.includes(shape.id)) return null;
+    if ((shape?.kind !== 'rotation' && shape?.kind !== 'rectangle') || st.readOnly || st.tool !== 'select' || st.hidden.includes(shape.id)) return null;
     const [x, y] = rotationHandle(shape, HANDLE / view.current.scale);
     return Math.hypot(x - p[0], y - p[1]) <= GRAB / view.current.scale ? shape : null;
   }
@@ -719,7 +719,7 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         preview.current = next;
       }
     } else if (g?.type === 'rotate') {
-      const { cx, cy, angle } = obbFrom(g.shape.points);
+      const { cx, cy, angle } = obbFrom(corners(g.shape));
       let delta = angleBetween([cx, cy], g.start, p);
       if (e.shiftKey) delta = Math.round((angle + delta) / SNAP) * SNAP - angle;
       const next = rotateShape(g.shape, delta);
@@ -745,7 +745,11 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
     if (g?.type === 'move' || g?.type === 'point' || g?.type === 'rotate') {
       const next = preview.current;
       preview.current = null;
-      const changed = next && next.points.some((q, i) => q[0] !== g.shape.points[i]?.[0] || q[1] !== g.shape.points[i]?.[1]);
+      const changed = next && (
+        next.kind !== g.shape.kind ||
+        next.points.length !== g.shape.points.length ||
+        next.points.some((q, i) => q[0] !== g.shape.points[i]?.[0] || q[1] !== g.shape.points[i]?.[1])
+      );
       // Only if the dragged shape is still as it was (no undo, relabel or other image meanwhile).
       const shapes = store.getState().shapes;
       if (next && changed && shapes.includes(g.shape)) store.commit(shapes.map((x) => (x === g.shape ? next : x)));
@@ -857,6 +861,12 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         else if (e.code === 'KeyF') command(e.shiftKey ? 'fitWidth' : 'fit');
         else if (e.key === '0' || e.code === 'Numpad0') command('original');
         else if (zoomKey) command(zoomKey);
+        else if (!e.altKey && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+          const sel = st.shapes.find((x) => x.id === st.selected);
+          if ((sel?.kind !== 'rotation' && sel?.kind !== 'rectangle') || st.readOnly || !st.bitmap || d) return;
+          const step = (e.shiftKey ? 10 : 1) * DEG;
+          store.rotateSelected(e.code === 'ArrowLeft' ? -step : step);
+        }
         else return;
         e.preventDefault(); // also keeps the window's own zoom (Ctrl + / - / 0) off the page
         return requestDraw();
@@ -949,9 +959,9 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
         case 'KeyX':
         case 'KeyC':
         case 'KeyV': {
-          // With an oriented box selected these turn it; otherwise V is the edit tool (AnyLabeling).
+          // With a box or oriented box selected in select mode these turn it; otherwise V is the edit tool (AnyLabeling).
           const sel = st.shapes.find((x) => x.id === st.selected);
-          if (st.tool === 'select' && sel?.kind === 'rotation' && !d) store.rotateSelected(TURN[e.code]);
+          if (st.tool === 'select' && (sel?.kind === 'rotation' || sel?.kind === 'rectangle') && !d) store.rotateSelected(TURN[e.code]);
           else if (e.code === 'KeyV') store.setTool('select');
           else return;
           break;
@@ -1067,7 +1077,8 @@ export default function Canvas({ t, lang, name }: { t: Translate; lang: Lang; na
   const drawing = maskTool ? !s.maskReadOnly : s.tool !== 'select' && !s.readOnly;
   const chosen = s.shapes.find((x) => x.id === s.selected);
   // While a box is being turned its preview shows the angle (each rotate move bumps a render tick).
-  const turned = chosen?.kind === 'rotation' ? (preview.current?.id === chosen.id ? preview.current : chosen) : null;
+  const active = chosen && preview.current?.id === chosen.id ? preview.current : chosen;
+  const turned = active?.kind === 'rotation' ? active : null;
   const placing = s.tool === 'point' && !s.readOnly && !!store.activeInstance(s);
   const activeSemName =
     s.activeMaskClass === IGNORE_ID ? t('screen.image-2d.sem.ignore')

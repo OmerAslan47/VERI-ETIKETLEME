@@ -326,4 +326,47 @@ contextBridge.exposeInMainWorld('bridge', {
       return () => ipcRenderer.removeListener('pc3d:progress', listener);
     },
   },
+
+  // Local social profile & project showcase (module marketplace: feed, profile, my-datasets): never passes file paths.
+  social: {
+    getState: () => ipcRenderer.invoke('social:get-state'),
+    /** @param {unknown} input */
+    createProfile: (input) => ipcRenderer.invoke('social:create-profile', input),
+    /** @param {unknown} input */
+    updateProfile: (input) => ipcRenderer.invoke('social:update-profile', input),
+    /** @param {string} id */
+    switchProfile: (id) => ipcRenderer.invoke('social:switch-profile', { id }),
+    /** @param {string} id */
+    deleteProfile: (id) => ipcRenderer.invoke('social:delete-profile', { id }),
+    pickAvatar: () => ipcRenderer.invoke('social:pick-avatar'),
+    removeAvatar: () => ipcRenderer.invoke('social:remove-avatar'),
+    /** @param {{ ownerId?: string, sort?: 'new' | 'top' }} [options] */
+    listProjects: (options) => ipcRenderer.invoke('social:list-projects', options),
+    /** @param {string} projectId */
+    getComments: (projectId) => ipcRenderer.invoke('social:get-comments', { projectId }),
+    /** @param {unknown} input */
+    createProject: (input) => ipcRenderer.invoke('social:create-project', input),
+    /** @param {string} id @param {unknown} input */
+    updateProject: (id, input) => ipcRenderer.invoke('social:update-project', { id, input }),
+    /** @param {string} id */
+    deleteProject: (id) => ipcRenderer.invoke('social:delete-project', { id }),
+    /** @param {string} id */
+    pickCover: (id) => ipcRenderer.invoke('social:pick-cover', { id }),
+    /** @param {string} id */
+    removeCover: (id) => ipcRenderer.invoke('social:remove-cover', { id }),
+    /** @param {string} id */
+    linkFolder: (id) => ipcRenderer.invoke('social:link-folder', { id }),
+    /** @param {string} id */
+    refreshStats: (id) => ipcRenderer.invoke('social:refresh-stats', { id }),
+    /** @param {string} id */
+    unlinkFolder: (id) => ipcRenderer.invoke('social:unlink-folder', { id }),
+    /** @param {string} id */
+    toggleLike: (id) => ipcRenderer.invoke('social:toggle-like', { id }),
+    /** @param {string} id @param {string} text */
+    addComment: (id, text) => ipcRenderer.invoke('social:add-comment', { id, text }),
+    /** @param {string} commentId */
+    deleteComment: (commentId) => ipcRenderer.invoke('social:delete-comment', { commentId }),
+    /** @param {string} profileId @param {'github' | 'linkedin' | 'website'} key */
+    openLink: (profileId, key) => ipcRenderer.invoke('social:open-link', { profileId, key }),
+  },
 });

@@ -579,7 +579,11 @@ export function paste() {
 
 /** Arrow and rotation keys: replaces the selected shape; presses less than a second apart make one undo step. */
 function adjust(shape: Shape, next: Shape) {
-  if (next.points.every((p, i) => p[0] === shape.points[i][0] && p[1] === shape.points[i][1])) return;
+  if (
+    next.kind === shape.kind &&
+    next.points.length === shape.points.length &&
+    next.points.every((p, i) => p[0] === shape.points[i][0] && p[1] === shape.points[i][1])
+  ) return;
   const shapes = state.shapes.map((s) => (s === shape ? next : s));
   const now = Date.now();
   const top = state.undo.at(-1);
@@ -598,11 +602,12 @@ export function nudge(dx: number, dy: number) {
   if (shape && editable()) adjust(shape, moveShape(shape, dx, dy, state.width, state.height));
 }
 
-/** Z X C V: turns the selected oriented box by `delta` radians (clockwise on screen); a turn that would take a
- * corner out of the image is not made unless the box already stuck out before the turn. */
+/** Z X C V / Ctrl+arrows: turns the selected box or oriented box by `delta` radians (clockwise on screen);
+ * a rectangle becomes an oriented box. A turn that would take a corner out of the image is not made unless
+ * the box already stuck out before the turn. */
 export function rotateSelected(delta: number) {
   const shape = selectedShape();
-  if (shape?.kind !== 'rotation' || !editable()) return;
+  if ((shape?.kind !== 'rotation' && shape?.kind !== 'rectangle') || !editable()) return;
   const next = rotateShape(shape, delta);
   if (insideImage(next, state.width, state.height) || !insideImage(shape, state.width, state.height)) adjust(shape, next);
 }

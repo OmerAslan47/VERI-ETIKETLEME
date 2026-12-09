@@ -180,7 +180,8 @@ test('dragging a rotation corner keeps the opposite corner and the angle; flips;
 test('rotating, bounds, the rotate handle and the drag angle', () => {
   nearPts(rotateShape(rot(box20x10), Math.PI / 2).points, [[15, -5], [15, 15], [5, 15], [5, -5]]);
   const r = rect(1, 0, 0, 5, 5);
-  assert.equal(rotateShape(r, 1), r);
+  assert.equal(rotateShape(r, 0), r);
+  assert.equal(rotateShape(tri, 1), tri);
   assert.equal(insideImage(rot(box20x10), 20, 10), true);
   assert.equal(insideImage(rot(box20x10), 19.99, 10), false);
   assert.equal(insideImage(rot([[-1e-7, 0], [20, 0], [20, 10], [-1e-7, 10]]), 20, 10), true);
@@ -192,6 +193,23 @@ test('rotating, bounds, the rotate handle and the drag angle', () => {
   near(angleBetween([5, 5], [6, 5], [5, 4]), -Math.PI / 2);
   assert.equal(angleBetween([0, 0], [-1, 0], [1, 0]), Math.PI); // -π maps to π
   assert.equal(angleBetween([0, 0], [1, 0], [-1, 0]), Math.PI);
+});
+
+test('rotating a rectangle promotes it to a canonical rotation; delta 0 leaves it unchanged', () => {
+  const delta = (10 * Math.PI) / 180;
+  for (const r of [rect(1, 10, 20, 50, 40), rect(2, 50, 40, 10, 20), rect(3, 50, 20, 10, 40)]) {
+    assert.equal(rotateShape(r, 0), r);
+    const out = rotateShape(r, delta);
+    assert.equal(out.kind, 'rotation');
+    assert.equal(out.points.length, 4);
+    assert.ok(cross(out.points) > 0);
+    const o = obbFrom(out.points);
+    near(o.cx, 30);
+    near(o.cy, 30);
+    near(o.w, 40);
+    near(o.h, 20);
+    near(o.angle, delta);
+  }
 });
 
 test('pasting a rotation moves it inside without resizing; null if it cannot fit', () => {

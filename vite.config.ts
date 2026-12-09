@@ -28,7 +28,7 @@ const csp: Plugin = {
   name: 'csp',
   apply: 'build',
   transformIndexHtml: (html) =>
-    html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' veri-media:" />`),
+    html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' veri-media:; img-src 'self' veri-media:" />`),
 };
 
 export default defineConfig({ base: './', plugins: [react(), electronDev, csp] });

@@ -1,9 +1,10 @@
 import type { ModuleManifest } from '../types.ts';
 
-// TODO: İleride eklenecek: profil, veri setlerim, kalite/temizlik eşiği kanıtı ve ücretsiz/ücretli listeleme.
+// Hazır: feed (akış), profile (yerel profil) ve my-datasets (projelerim; yalnız bu bilgisayarda).
+// TODO: İleride eklenecek: kalite/temizlik eşiği kanıtı ve ücretsiz/ücretli listeleme (sunucu gerekir).
 export default {
   id: 'marketplace',
   category: 'market',
   icon: '👤',
-  slots: ['profile', 'my-datasets', 'quality-gate', 'listing'],
+  slots: ['feed', 'profile', 'my-datasets', 'quality-gate', 'listing'],
 } satisfies ModuleManifest;

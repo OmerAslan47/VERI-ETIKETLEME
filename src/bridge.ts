@@ -1074,6 +1074,121 @@ export interface Pc3dBridge {
   onProgress(callback: (progress: { phase: 'open' | 'export'; done: number; total: number }) => void): () => void;
 }
 
+/** Local social profile & project showcase (module marketplace: feed, profile, my-datasets). */
+export type SocialModality = 'image-2d' | 'audio' | 'video' | 'pointcloud-3d' | 'text-multimodal' | 'other';
+export type SocialLinkKey = 'github' | 'linkedin' | 'website';
+export type SocialSort = 'new' | 'top';
+
+export interface SocialProfileLinks {
+  github?: string;
+  linkedin?: string;
+  website?: string;
+}
+
+export interface SocialProfileInput {
+  handle: string;
+  name: string;
+  headline?: string;
+  bio?: string;
+  skills?: string[];
+  links?: SocialProfileLinks;
+}
+
+export interface SocialProfileSummary {
+  id: string;
+  handle: string;
+  name: string;
+  avatarUrl: string | null;
+}
+
+export interface SocialProfileView {
+  id: string;
+  handle: string;
+  name: string;
+  headline: string;
+  bio: string;
+  skills: string[];
+  links: SocialProfileLinks;
+  avatarUrl: string | null;
+  createdAt: string;
+  projectCount: number;
+  likesReceived: number;
+  commentsReceived: number;
+  modalities: { modality: SocialModality; count: number }[];
+}
+
+export interface SocialState {
+  me: string | null;
+  profiles: SocialProfileView[];
+  recovered: boolean;
+}
+
+export interface SocialFolderStats {
+  total: number;
+  labeled: number;
+  truncated: boolean;
+  scannedAt: string;
+}
+
+export interface SocialProjectInput {
+  title: string;
+  description?: string;
+  modality: SocialModality;
+  tags?: string[];
+}
+
+export interface SocialCommentView {
+  id: string;
+  projectId: string;
+  profileId: string;
+  author: SocialProfileSummary;
+  text: string;
+  createdAt: string;
+  canDelete: boolean;
+}
+
+export interface SocialProjectView {
+  id: string;
+  ownerId: string;
+  owner: SocialProfileSummary;
+  title: string;
+  description: string;
+  modality: SocialModality;
+  tags: string[];
+  coverUrl: string | null;
+  folder: { name: string; stats: SocialFolderStats } | null;
+  createdAt: string;
+  updatedAt: string;
+  likeCount: number;
+  likedByMe: boolean;
+  commentCount: number;
+  latestComments: SocialCommentView[];
+}
+
+export interface SocialBridge {
+  getState(): Promise<SocialState>;
+  createProfile(input: SocialProfileInput): Promise<SocialProfileView>;
+  updateProfile(input: SocialProfileInput): Promise<SocialProfileView>;
+  switchProfile(id: string): Promise<SocialState>;
+  deleteProfile(id: string): Promise<SocialState>;
+  pickAvatar(): Promise<string | null>;
+  removeAvatar(): Promise<SocialProfileView>;
+  listProjects(options?: { ownerId?: string; sort?: SocialSort }): Promise<SocialProjectView[]>;
+  getComments(projectId: string): Promise<SocialCommentView[]>;
+  createProject(input: SocialProjectInput): Promise<SocialProjectView>;
+  updateProject(id: string, input: SocialProjectInput): Promise<SocialProjectView>;
+  deleteProject(id: string): Promise<void>;
+  pickCover(id: string): Promise<string | null>;
+  removeCover(id: string): Promise<SocialProjectView>;
+  linkFolder(id: string): Promise<SocialProjectView | null>;
+  refreshStats(id: string): Promise<SocialProjectView>;
+  unlinkFolder(id: string): Promise<SocialProjectView>;
+  toggleLike(id: string): Promise<{ liked: boolean; likeCount: number }>;
+  addComment(id: string, text: string): Promise<SocialCommentView>;
+  deleteComment(commentId: string): Promise<void>;
+  openLink(profileId: string, key: SocialLinkKey): Promise<void>;
+}
+
 export interface Bridge {
   pickAudioFolder(): Promise<AudioFolder | null>;
   openAudio(folderId: number, index: number): Promise<OpenedAudio>;
@@ -1094,6 +1209,7 @@ export interface Bridge {
   pref: PrefBridge;
   video: VideoBridge;
   pc3d: Pc3dBridge;
+  social: SocialBridge;
   pickImageFolder(): Promise<ImageFolder | null>;
   openImage(folderId: number, index: number): Promise<OpenedImage>;
   saveLabels(

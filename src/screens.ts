@@ -13,4 +13,5 @@ export const SCREENS: Partial<Record<string, LazyExoticComponent<ComponentType<S
   'video': lazy(() => import('./modules/video/Screen.tsx')),
   'text-multimodal': lazy(() => import('./modules/text-multimodal/Screen.tsx')),
   'pointcloud-3d': lazy(() => import('./modules/pointcloud-3d/Screen.tsx')),
+  'marketplace': lazy(() => import('./modules/marketplace/Screen.tsx')),
 };
