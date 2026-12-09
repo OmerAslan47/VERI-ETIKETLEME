@@ -369,4 +369,24 @@ contextBridge.exposeInMainWorld('bridge', {
     /** @param {string} profileId @param {'github' | 'linkedin' | 'website'} key */
     openLink: (profileId, key) => ipcRenderer.invoke('social:open-link', { profileId, key }),
   },
+
+  // Dataset cleaning and quality checks (module quality): never passes file paths.
+  quality: {
+    pick: () => ipcRenderer.invoke('quality:pick'),
+    /** @param {{ format: 'yolo' | 'coco' | 'labelme', nearThreshold: number }} options */
+    run: (options) => ipcRenderer.invoke('quality:run', options),
+    cancel: () => ipcRenderer.invoke('quality:cancel'),
+    /** @param {(progress: { phase: 'read' | 'hash' | 'compare' | 'labels' | 'clean', done: number, total: number }) => void} callback */
+    onProgress: (callback) => {
+      /** @param {unknown} _event @param {{ phase: 'read' | 'hash' | 'compare' | 'labels' | 'clean', done: number, total: number }} progress */
+      const listener = (_event, progress) => callback(progress);
+      ipcRenderer.on('quality:progress', listener);
+      return () => ipcRenderer.removeListener('quality:progress', listener);
+    },
+    /** @param {{ exact: boolean, near: boolean, leaks: boolean, labelErrors: boolean }} choices */
+    clean: (choices) => ipcRenderer.invoke('quality:clean', choices),
+    /** @param {{ limits: object, gates: unknown[], pass: boolean }} payload */
+    saveReport: (payload) => ipcRenderer.invoke('quality:save-report', payload),
+    openOutput: () => ipcRenderer.invoke('quality:open-output'),
+  },
 });

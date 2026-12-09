@@ -1,6 +1,5 @@
 import type { ModuleManifest } from '../types.ts';
 
-// TODO: İleride eklenecek: kopya/benzerlik, train/val sızıntısı, etiket tutarlılığı, sınıf dengesi ve eşik denetimi.
 export default {
   id: 'quality',
   category: 'local',

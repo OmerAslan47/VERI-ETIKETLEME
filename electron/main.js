@@ -14,6 +14,7 @@ import { registerPc3dHandlers } from './pc3d-ipc.js';
 import { registerPointCloudHandlers } from './pointcloud-ipc.js';
 import { registerPreferenceHandlers } from './preference-ipc.js';
 import { registerPrelabelHandlers } from './prelabel-ipc.js';
+import { registerQualityHandlers } from './quality-ipc.js';
 import { registerSemanticHandlers } from './semantic-ipc.js';
 import { registerSocialHandlers } from './social-ipc.js';
 import { registerTextLabelHandlers } from './text-labels-ipc.js';
@@ -62,6 +63,7 @@ app.whenReady().then(() => {
   registerPreferenceHandlers();
   registerPc3dHandlers();
   registerSocialHandlers();
+  registerQualityHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());

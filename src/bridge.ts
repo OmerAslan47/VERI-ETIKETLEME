@@ -1,6 +1,7 @@
 // Typed view of window.bridge from electron/preload.cjs. The page never passes file paths to it.
 // The audio region types live with the timeline helpers, so Node tests can use them without this DOM-only file.
 import type { AudioLane, AudioPeaks, AudioRegion } from './modules/audio/timeline.ts';
+import type { GateId, GateOp, GateResult, QualityLimits } from './modules/quality/gates.ts';
 import type { RelationDirection, TextDirection, TextRelation, TextSpan } from './modules/text-multimodal/offsets.ts';
 import type {
   TsChannelMeta,
@@ -34,6 +35,10 @@ export type {
   AudioLane,
   AudioPeaks,
   AudioRegion,
+  GateId,
+  GateOp,
+  GateResult,
+  QualityLimits,
   RelationDirection,
   StepErrorType,
   StepReview,
@@ -1189,6 +1194,50 @@ export interface SocialBridge {
   openLink(profileId: string, key: SocialLinkKey): Promise<void>;
 }
 
+/** Dataset cleaning and quality checks (module quality: YOLO, COCO, LabelMe). */
+export type QualityFormat = 'yolo' | 'coco' | 'labelme';
+export type QualitySplitName = 'train' | 'val' | 'test' | 'none';
+export type QualityGroup = { items: number[]; distance: number; splits: QualitySplitName[] };
+export type QualityIssue = { code: string; item: number | null; object?: number; detail?: string };
+export type QualityReport = {
+  runId: string; // added by the IPC side
+  format: QualityFormat;
+  categories: string[];
+  items: { rel: string; split: 'train' | 'val' | 'test' | null; width: number; height: number; objects: number; skipped?: string }[];
+  counts: { images: number; labeled: number; background: number; objects: number; unreadable: number; bySplit: Record<QualitySplitName, number> };
+  nearThreshold: number;
+  nearChecked: boolean;
+  nearSkipReason?: 'FFMPEG_NOT_FOUND' | 'TOO_MANY';
+  duplicates: { exact: QualityGroup[]; near: QualityGroup[] };
+  leaks: QualityGroup[];
+  issues: Record<string, { severity: 'error' | 'warning' | 'info'; count: number; samples: QualityIssue[] }>;
+  balance: {
+    classes: { name: string; instances: number; images: number; bySplit: Record<QualitySplitName, number> }[];
+    imbalanceRatio: number | null; entropy: number | null; unused: number[];
+    missingInSplit: { class: number; split: 'val' | 'test' }[];
+  };
+  metrics: { exactDupImages: number; nearDupImages: number; leakedImages: number; errorImages: number; warningImages: number;
+    imbalanceRatio: number | null; minInstances: number | null; missingInVal: number };
+  cleanPlan: { exact: number[]; near: number[]; leaks: number[]; labelErrors: number[] };
+};
+
+export type QualityPhase = 'read' | 'hash' | 'compare' | 'labels' | 'clean';
+export type QualityProgress = { phase: QualityPhase; done: number; total: number };
+export type QualitySource = { name: string; format: QualityFormat; images: number };
+export type QualityCleanChoices = { exact: boolean; near: boolean; leaks: boolean; labelErrors: boolean };
+export type QualityCleanResult = { folder: string; copied: number; removed: number };
+export type QualitySaveReportResult = { folder: string; files: string[] };
+
+export interface QualityBridge {
+  pick(): Promise<QualitySource | null>;
+  run(options: { format: QualityFormat; nearThreshold: number }): Promise<QualityReport>;
+  cancel(): Promise<void>;
+  onProgress(callback: (progress: QualityProgress) => void): () => void;
+  clean(choices: QualityCleanChoices): Promise<QualityCleanResult>;
+  saveReport(payload: { limits: QualityLimits; gates: GateResult[]; pass: boolean }): Promise<QualitySaveReportResult | null>;
+  openOutput(): Promise<string>;
+}
+
 export interface Bridge {
   pickAudioFolder(): Promise<AudioFolder | null>;
   openAudio(folderId: number, index: number): Promise<OpenedAudio>;
@@ -1210,6 +1259,7 @@ export interface Bridge {
   video: VideoBridge;
   pc3d: Pc3dBridge;
   social: SocialBridge;
+  quality: QualityBridge;
   pickImageFolder(): Promise<ImageFolder | null>;
   openImage(folderId: number, index: number): Promise<OpenedImage>;
   saveLabels(

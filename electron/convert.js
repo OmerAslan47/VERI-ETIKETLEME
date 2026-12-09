@@ -22,8 +22,9 @@ const newWarnings = () => Object.fromEntries(WARNINGS.map((w) => [w, 0]));
 const r2 = (x) => Math.round(x * 100) / 100;
 
 /** @typedef {{ category: number, bbox: number[], polygon?: number[], obb?: number[] }} Obj */
-/** @typedef {{ file: string, width: number, height: number, objects: Obj[] }} Image */
+/** @typedef {{ file: string, width: number, height: number, objects: Obj[], labelFile?: string | null, sourceId?: number | string }} Image */
 /** @typedef {{ categories: string[], images: Image[], warnings: Record<string, number> }} Dataset */
+/** @typedef {(code: string, file: string | null) => void} IssueCallback */
 
 /**
  * A box clipped to the image; null when it is not a box or nothing is left inside the image.
@@ -35,6 +36,22 @@ function clipBox(bbox, { width, height }) {
   const [x, y, w, h] = bbox;
   const x1 = Math.max(0, x), y1 = Math.max(0, y), x2 = Math.min(width, x + w), y2 = Math.min(height, y + h);
   return x2 > x1 && y2 > y1 ? [x1, y1, x2 - x1, y2 - y1] : null;
+}
+
+/**
+ * True when clipBox changed a kept box (partly outside the image), ignoring tiny IEEE-754 rounding noise.
+ * @param {unknown} raw
+ * @param {number[]} clipped
+ */
+function wasClipped(raw, clipped) {
+  if (!Array.isArray(raw) || raw.length !== 4) return false;
+  const eps = 1e-6;
+  return (
+    Math.abs(clipped[0] - raw[0]) > eps ||
+    Math.abs(clipped[1] - raw[1]) > eps ||
+    Math.abs(clipped[2] - raw[2]) > eps ||
+    Math.abs(clipped[3] - raw[3]) > eps
+  );
 }
 
 /** @param {number[]} p flat [x1, y1, x2, y2, …] */
@@ -50,9 +67,10 @@ function polygonArea(p) {
 /**
  * Reads a COCO object-detection JSON. Category ids may have gaps (1, 3, 7 …); they become 0, 1, 2 … in id order.
  * @param {string} file
+ * @param {{ onIssue?: IssueCallback }} [options]
  * @returns {Promise<Dataset>}
  */
-export async function readCoco(file) {
+export async function readCoco(file, { onIssue } = {}) {
   /** @type {any} */
   let json;
   try {
@@ -95,13 +113,15 @@ export async function readCoco(file) {
   /** A number, or a string holding one (true or [] are not sizes). @param {unknown} v */
   const num = (v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN);
   for (const im of json.images) {
+    const normFile = im.file_name.replaceAll('\\', '/');
     const width = num(im.width), height = num(im.height);
     if (![width, height].every((n) => Number.isFinite(n) && n > 0)) {
       warnings.noSize++;
+      onIssue?.('noSize', normFile);
       sizeless.add(im.id);
       continue;
     }
-    const image = { file: im.file_name.replaceAll('\\', '/'), width, height, objects: [] };
+    const image = { file: normFile, width, height, objects: [], sourceId: im.id };
     images.push(image);
     imageOf.set(im.id, image);
   }
@@ -109,15 +129,24 @@ export async function readCoco(file) {
     const image = imageOf.get(a.image_id);
     const category = classOf.get(a.category_id);
     if (!image) {
-      if (!sizeless.has(a.image_id)) warnings.missingImage++; // the labels of an image skipped for its size go with it
-    } else if (category === undefined) warnings.unknownClass++;
-    else if (a.iscrowd) warnings.crowd++; // crowd regions mark groups, not single objects (Ultralytics skips them too)
-    else {
+      if (!sizeless.has(a.image_id)) {
+        warnings.missingImage++; // the labels of an image skipped for its size go with it
+        onIssue?.('missingImage', null);
+      }
+    } else if (category === undefined) {
+      warnings.unknownClass++;
+      onIssue?.('unknownClass', image.file);
+    } else if (a.iscrowd) {
+      warnings.crowd++; // crowd regions mark groups, not single objects (Ultralytics skips them too)
+      onIssue?.('crowd', image.file);
+    } else {
       const bbox = clipBox(a.bbox, image);
       if (!bbox) {
         warnings.badBox++;
+        onIssue?.('badBox', image.file);
         continue;
       }
+      if (wasClipped(a.bbox, bbox)) onIssue?.('outOfBounds', image.file);
       /** @type {Obj} */
       const obj = { category, bbox };
       if (Array.isArray(a.segmentation)) {
@@ -125,10 +154,19 @@ export async function readCoco(file) {
         const parts = a.segmentation.filter(
           (/** @type {unknown} */ p) => Array.isArray(p) && p.length >= 6 && p.length % 2 === 0 && p.every(Number.isFinite),
         );
-        if (parts.length < a.segmentation.length) warnings.badPolygon++;
-        if (parts.length > 1) warnings.multiPolygon++;
+        if (parts.length < a.segmentation.length) {
+          warnings.badPolygon++;
+          onIssue?.('badPolygon', image.file);
+        }
+        if (parts.length > 1) {
+          warnings.multiPolygon++;
+          onIssue?.('multiPolygon', image.file);
+        }
         if (parts.length) obj.polygon = parts.reduce((/** @type {number[]} */ big, /** @type {number[]} */ p) => (polygonArea(p) > polygonArea(big) ? p : big));
-      } else if (a.segmentation) warnings.rle++;
+      } else if (a.segmentation) {
+        warnings.rle++;
+        onIssue?.('rle', image.file);
+      }
       image.objects.push(obj);
     }
   }
@@ -515,10 +553,10 @@ export async function imageSize(file) {
  * "c x1 y1 x2 y2 …" (an OBB line's 4 corners read as a polygon), normalized to 0–1; in a pose dataset the box in front
  * of the keypoints is read.
  * @param {string} dir
- * @param {{ onProgress?: (done: number, total: number) => void, signal?: AbortSignal }} [options]
+ * @param {{ onProgress?: (done: number, total: number) => void, signal?: AbortSignal, onIssue?: IssueCallback }} [options]
  * @returns {Promise<Dataset>}
  */
-export async function readYolo(dir, { onProgress, signal } = {}) {
+export async function readYolo(dir, { onProgress, signal, onIssue } = {}) {
   if (signal?.aborted) throw new Error('CANCELLED');
   const root = (await isDir(path.join(dir, 'images'))) ? path.join(dir, 'images') : dir;
   const labelsRoot = (await isDir(path.join(dir, 'labels'))) ? path.join(dir, 'labels') : root;
@@ -535,9 +573,11 @@ export async function readYolo(dir, { onProgress, signal } = {}) {
   for (const [i, rel] of files.entries()) {
     if (signal?.aborted) throw new Error('CANCELLED');
     if (i % 100 === 0) onProgress?.(i, files.length);
+    const relSlash = rel.split(path.sep).join('/');
     const size = await imageSize(path.join(root, rel)).catch(() => null);
     if (!size) {
       warnings.noSize++;
+      onIssue?.('noSize', relSlash);
       continue;
     }
     const { dir: sub, name } = path.parse(rel);
@@ -553,8 +593,20 @@ export async function readYolo(dir, { onProgress, signal } = {}) {
     ]);
     /** @type {string | null} */
     let text = null;
-    for (const file of tries) text ??= await readFile(file, 'utf8').catch(() => null);
-    if (text === null) warnings.noLabels++;
+    /** @type {string | null} */
+    let labelFile = null;
+    for (const file of tries) {
+      const read = await readFile(file, 'utf8').catch(() => null);
+      if (read !== null) {
+        text = read;
+        labelFile = path.resolve(file);
+        break;
+      }
+    }
+    if (text === null) {
+      warnings.noLabels++;
+      onIssue?.('noLabels', relSlash);
+    }
     /** @type {Obj[]} */
     const objects = [];
     for (const line of (text ?? '').split(/\r?\n/)) {
@@ -562,6 +614,7 @@ export async function readYolo(dir, { onProgress, signal } = {}) {
       const [category, ...v] = line.trim().split(/\s+/).map(Number);
       if (!Number.isInteger(category) || category < 0 || category >= categories.length) {
         warnings.unknownClass++;
+        onIssue?.('unknownClass', relSlash);
         continue;
       }
       const pose = keypoints > 0 && v.length === 4 + keypoints && v.every(Number.isFinite);
@@ -569,27 +622,36 @@ export async function readYolo(dir, { onProgress, signal } = {}) {
       const shapeOk = v.length === 4 || (!keypoints && v.length >= 6 && v.length % 2 === 0);
       if (!shapeOk || !v.every((n) => Number.isFinite(n) && n >= -0.001 && n <= 1.001)) {
         warnings.badBox++;
+        onIssue?.('badBox', relSlash);
         continue;
       }
       /** @type {number[] | undefined} */
       let polygon;
-      let bbox;
+      /** @type {number[]} */
+      let rawBox;
       if (v.length === 4) {
         const [cx, cy, w, h] = v;
-        bbox = clipBox([(cx - w / 2) * size.width, (cy - h / 2) * size.height, w * size.width, h * size.height], size);
+        rawBox = [(cx - w / 2) * size.width, (cy - h / 2) * size.height, w * size.width, h * size.height];
       } else {
-        polygon = v.map((n, i) => Math.min(1, Math.max(0, n)) * (i % 2 ? size.height : size.width));
-        const xs = polygon.filter((_, i) => i % 2 === 0), ys = polygon.filter((_, i) => i % 2 === 1);
+        polygon = v.map((n, idx) => Math.min(1, Math.max(0, n)) * (idx % 2 ? size.height : size.width));
+        const xs = polygon.filter((_, idx) => idx % 2 === 0), ys = polygon.filter((_, idx) => idx % 2 === 1);
         const x0 = Math.min(...xs), y0 = Math.min(...ys);
-        bbox = clipBox([x0, y0, Math.max(...xs) - x0, Math.max(...ys) - y0], size);
+        rawBox = [x0, y0, Math.max(...xs) - x0, Math.max(...ys) - y0];
       }
-      if (!bbox) warnings.badBox++;
-      else {
+      const bbox = clipBox(rawBox, size);
+      if (!bbox) {
+        warnings.badBox++;
+        onIssue?.('badBox', relSlash);
+      } else {
+        if (wasClipped(rawBox, bbox)) onIssue?.('outOfBounds', relSlash);
         objects.push(polygon ? { category, bbox, polygon } : { category, bbox });
-        if (pose) warnings.keypoints++; // counted only for a box that was kept
+        if (pose) {
+          warnings.keypoints++; // counted only for a box that was kept
+          onIssue?.('keypoints', relSlash);
+        }
       }
     }
-    images.push({ file: rel.split(path.sep).join('/'), width: size.width, height: size.height, objects });
+    images.push({ file: relSlash, width: size.width, height: size.height, objects, labelFile });
   }
   if (signal?.aborted) throw new Error('CANCELLED');
   if (!images.length && !warnings.noSize) throw new Error('CONVERT_INVALID');
@@ -612,14 +674,14 @@ function compareCodePoints(a, b) {
  * JSON is ignored). Images without a .json are background; broken JSON skips the image (badLabelFile). Categories are
  * the unique kept labels sorted by Unicode code point.
  * @param {string} dir
- * @param {{ onProgress?: (done: number, total: number) => void, signal?: AbortSignal }} [options]
+ * @param {{ onProgress?: (done: number, total: number) => void, signal?: AbortSignal, onIssue?: IssueCallback }} [options]
  * @returns {Promise<Dataset>}
  */
-export async function readLabelme(dir, { onProgress, signal } = {}) {
+export async function readLabelme(dir, { onProgress, signal, onIssue } = {}) {
   if (signal?.aborted) throw new Error('CANCELLED');
   const warnings = newWarnings();
   const files = (await listImages(dir, '', [], signal)).sort();
-  /** @type {{ file: string, width: number, height: number, objects: { label: string, bbox: number[], polygon?: number[], obb?: number[] }[] }[]} */
+  /** @type {{ file: string, width: number, height: number, labelFile: string | null, objects: { label: string, bbox: number[], polygon?: number[], obb?: number[] }[] }[]} */
   const rawImages = [];
   /** @type {Set<string>} */
   const labels = new Set();
@@ -628,14 +690,17 @@ export async function readLabelme(dir, { onProgress, signal } = {}) {
   for (const [i, rel] of files.entries()) {
     if (signal?.aborted) throw new Error('CANCELLED');
     if (i % 100 === 0) onProgress?.(i, files.length);
+    const relSlash = rel.split(path.sep).join('/');
     const file = path.join(dir, rel);
+    const lblPath = path.resolve(labelPath(file));
     /** @type {string | null} */
     let text = null;
     try {
-      text = await readFile(labelPath(file), 'utf8');
+      text = await readFile(lblPath, 'utf8');
     } catch (err) {
       if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
         warnings.badLabelFile++;
+        onIssue?.('badLabelFile', relSlash);
         continue;
       }
     }
@@ -649,6 +714,7 @@ export async function readLabelme(dir, { onProgress, signal } = {}) {
         data = parsed;
       } catch {
         warnings.badLabelFile++;
+        onIssue?.('badLabelFile', relSlash);
         continue;
       }
     }
@@ -658,10 +724,12 @@ export async function readLabelme(dir, { onProgress, signal } = {}) {
         : await imageSize(file).catch(() => null);
     if (!size) {
       warnings.noSize++;
+      onIssue?.('noSize', relSlash);
       continue;
     }
     if (data?.flags && typeof data.flags === 'object' && !Array.isArray(data.flags) && Object.values(data.flags).some((v) => v === true)) {
       warnings.imageFlags++;
+      onIssue?.('imageFlags', relSlash);
     }
     /** @type {{ label: string, bbox: number[], polygon?: number[], obb?: number[] }[]} */
     const objects = [];
@@ -669,10 +737,12 @@ export async function readLabelme(dir, { onProgress, signal } = {}) {
       const shape = editableShape(raw);
       if (!shape) {
         warnings.otherShape++;
+        onIssue?.('otherShape', relSlash);
         continue;
       }
       if (shape.kind === 'point') {
         warnings.points++;
+        onIssue?.('points', relSlash);
         continue;
       }
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -682,11 +752,14 @@ export async function readLabelme(dir, { onProgress, signal } = {}) {
         if (px > x1) x1 = px;
         if (py > y1) y1 = py;
       }
-      const bbox = clipBox([x0, y0, x1 - x0, y1 - y0], size);
+      const rawBox = [x0, y0, x1 - x0, y1 - y0];
+      const bbox = clipBox(rawBox, size);
       if (!bbox) {
         warnings.badBox++;
+        onIssue?.('badBox', relSlash);
         continue;
       }
+      if (wasClipped(rawBox, bbox)) onIssue?.('outOfBounds', relSlash);
       labels.add(shape.label);
       if (shape.kind === 'rectangle') objects.push({ label: shape.label, bbox });
       else if (shape.kind === 'polygon') objects.push({ label: shape.label, bbox, polygon: shape.points.flat() });
@@ -695,16 +768,17 @@ export async function readLabelme(dir, { onProgress, signal } = {}) {
         objects.push({ label: shape.label, bbox, polygon: corners, obb: [...corners] });
       }
     }
-    rawImages.push({ file: rel.split(path.sep).join('/'), width: size.width, height: size.height, objects });
+    rawImages.push({ file: relSlash, width: size.width, height: size.height, labelFile: text !== null ? lblPath : null, objects });
   }
   if (signal?.aborted) throw new Error('CANCELLED');
   if (!rawImages.length && !warnings.noSize && !warnings.badLabelFile) throw new Error('CONVERT_INVALID');
   const categories = [...labels].sort(compareCodePoints);
   const classOf = new Map(categories.map((c, i) => [c, i]));
-  const images = rawImages.map(({ file, width, height, objects }) => ({
+  const images = rawImages.map(({ file, width, height, labelFile, objects }) => ({
     file,
     width,
     height,
+    labelFile,
     objects: objects.map(({ label, bbox, polygon, obb }) => ({
       category: /** @type {number} */ (classOf.get(label)),
       bbox,

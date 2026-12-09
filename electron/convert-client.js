@@ -10,13 +10,13 @@ import { Worker } from 'node:worker_threads';
 export function convertClient({ url = new URL('./convert-worker.js', import.meta.url), onLost } = {}) {
   /** @type {Worker | null} */
   let worker = null;
-  /** @type {{ resolve: (value: any) => void, reject: (err: Error) => void, onProgress: (done: number, total: number) => void } | null} */
+  /** @type {{ resolve: (value: any) => void, reject: (err: Error) => void, onProgress: (done: number, total: number, phase?: string) => void } | null} */
   let pending = null;
   const start = () => {
     const w = new Worker(url);
-    w.on('message', (/** @type {{ type: string, done: number, total: number, value: any, message: string }} */ m) => {
+    w.on('message', (/** @type {{ type: string, done: number, total: number, phase?: string, value: any, message: string }} */ m) => {
       if (worker !== w) return;
-      if (m.type === 'progress') return pending?.onProgress(m.done, m.total);
+      if (m.type === 'progress') return pending?.onProgress(m.done, m.total, m.phase);
       const answered = pending;
       pending = null;
       if (m.type === 'error') answered?.reject(new Error(m.message));
@@ -37,7 +37,7 @@ export function convertClient({ url = new URL('./convert-worker.js', import.meta
     return w;
   };
   return {
-    /** Sends one job and waits for its answer. @param {object} message @param {(done: number, total: number) => void} onProgress */
+    /** Sends one job and waits for its answer. @param {object} message @param {(done: number, total: number, phase?: string) => void} onProgress */
     ask(message, onProgress) {
       if (pending) return Promise.reject(new Error('CONVERT_FAILED')); // one job at a time; the running one keeps its answer
       const w = (worker ??= start());
