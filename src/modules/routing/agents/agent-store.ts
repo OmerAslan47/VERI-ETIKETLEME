@@ -64,6 +64,7 @@ export interface AgentsDebugApi {
         y: number;
         surface: SurfaceTag;
         surfaceKey: string;
+        path: number;
         action: string;
         mood: Mood;
         emote: string;
@@ -272,6 +273,7 @@ export function syncDebugHook(): void {
           y: Math.round(pos.y),
           surface: surfaceTag(brain, a),
           surfaceKey: a.surfaceKey,
+          path: a.path.length,
           action: a.action,
           mood: a.mood,
           emote: a.emote ?? '',
@@ -410,6 +412,9 @@ export function setReducedMotion(reduced: boolean): void {
 }
 
 export function triggerMeeting(): void {
+  // Asking for a meeting is user activity: without this, agents asleep after 90 s idle went straight back to
+  // sleep and dropped the meeting when the button was pressed by keyboard (no pointer event to wake them).
+  notifyUserActivity();
   const now = Date.now();
   pullSurfaces(now);
   brain = startMeeting(brain, now, Math.random);

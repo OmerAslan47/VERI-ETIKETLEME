@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import type { Lang } from '../../../i18n/index.ts';
 import {
   getAgentSnapshot,
@@ -17,7 +17,7 @@ import {
   type SurfaceSnapshot,
 } from './agent-store.ts';
 import AgentSprite from './AgentSprite.tsx';
-import { agentFromHash, isAgentId, surfaceTag, type MoveEasing } from './brain.ts';
+import { agentFromHash, isAgentId, surfaceTag, type Move } from './brain.ts';
 import EmoteIcon from './EmoteIcon.tsx';
 import { resolveAgentColor } from './settings.ts';
 import { AGENT_IDS, SIZE, type AgentId } from './sprites.ts';
@@ -154,10 +154,13 @@ function scanAddedNode(node: Node): 'error' | 'result' | null {
   return null;
 }
 
-function cssEasing(easing: MoveEasing): string {
-  if (easing === 'fall') return 'cubic-bezier(0.55, 0.05, 0.9, 0.35)';
-  if (easing === 'hop') return 'cubic-bezier(0.25, 0.1, 0.25, 1)';
-  return 'linear';
+
+function moveKey(m: Move | null): string {
+  return m ? `${m.startMs}:${m.easing}:${m.fromX}:${m.fromY}:${m.toX}:${m.toY}:${m.durationMs}` : '';
+}
+
+function cancelAnims(list: Animation[]): void {
+  for (const anim of list) anim.cancel();
 }
 
 /** Global full-window overlay hosting the 2-D roaming pixel agents without blocking user clicks. */
@@ -165,22 +168,33 @@ export default function AgentLayer({ activeModuleId, lang }: Props) {
   const { settings, brain } = useSyncExternalStore(subscribeAgents, getAgentSnapshot);
 
   const agentElsRef = useRef<Map<AgentId, HTMLDivElement>>(new Map());
+  const animsRef = useRef<Map<AgentId, { key: string; anims: Animation[] }>>(new Map());
   const prevModuleRef = useRef<string>(activeModuleId);
   const activeModuleRef = useRef<string>(activeModuleId);
   activeModuleRef.current = activeModuleId;
   const spriteSizeRef = useRef<number>(Math.round(SIZE * settings.size));
   spriteSizeRef.current = Math.round(SIZE * settings.size);
 
-  // Register DOM surface collector and activate scheduler while mounted; pause timers on hidden document.
+  // Register DOM surface collector and activate scheduler while mounted; pause timers and WAAPI on hidden document.
   useEffect(() => {
     setSurfaceCollector(() => collectDomSurfaces(activeModuleRef.current, spriteSizeRef.current));
     refreshSurfaces();
     setLayerMounted(true);
 
-    const onVisibility = () => setDocumentHidden(document.hidden);
+    const onVisibility = () => {
+      setDocumentHidden(document.hidden);
+      for (const entry of animsRef.current.values()) {
+        for (const anim of entry.anims) {
+          if (document.hidden) anim.pause();
+          else anim.play();
+        }
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
+      for (const entry of animsRef.current.values()) cancelAnims(entry.anims);
+      animsRef.current.clear();
       setLayerMounted(false);
       setSurfaceCollector(null);
     };
@@ -383,6 +397,77 @@ export default function AgentLayer({ activeModuleId, lang }: Props) {
   const emoteScale = settings.size >= 3 ? 3 : 2;
   const visibleAgents = AGENT_IDS.filter((id) => settings.agents[id].roam);
 
+  // Drive parabolic hops and free falls with compositor-only Web Animations (linear X + additive quadratic Y).
+  useLayoutEffect(() => {
+    const activeIds = new Set<AgentId>(visibleAgents);
+    for (const [id, entry] of animsRef.current) {
+      if (!activeIds.has(id)) {
+        cancelAnims(entry.anims);
+        animsRef.current.delete(id);
+      }
+    }
+
+    const now = Date.now();
+    for (const id of visibleAgents) {
+      const el = agentElsRef.current.get(id);
+      const a = brain.agents[id];
+      // Every move (walk, hop, fall) is one Web Animation, so a walk that follows a landing starts exactly at the
+      // landing point (a CSS transition started there could jump ~50 px when it took over from the hop's animation).
+      const m = !brain.reducedMotion && a.move ? a.move : null;
+      const key = moveKey(m);
+      const existing = animsRef.current.get(id);
+
+      if (!el || !m || typeof el.animate !== 'function') {
+        if (existing) {
+          cancelAnims(existing.anims);
+          animsRef.current.delete(id);
+        }
+        continue;
+      }
+
+      if (existing && existing.key === key) continue;
+      if (existing) {
+        cancelAnims(existing.anims);
+        animsRef.current.delete(id);
+      }
+
+      const elapsed = Math.max(0, now - m.startMs);
+      if (m.durationMs <= 0 || elapsed >= m.durationMs) continue;
+
+      // One animation with the closed-form path sampled every ~30 ms (x linear, y under constant gravity). Two
+      // animations (x replace + y additive) left the y part alone on top of the final transform for one frame when
+      // the x part ended first, so the agent flashed far below its landing spot (measured: 666 px → 1356 px).
+      const T = m.durationMs;
+      if (m.easing === 'linear') {
+        const walk = el.animate(
+          [{ transform: `translate(${m.fromX}px, ${m.fromY}px)` }, { transform: `translate(${m.toX}px, ${m.toY}px)` }],
+          { duration: T, delay: Math.max(0, m.startMs - now), easing: 'linear', fill: 'both' },
+        );
+        if (elapsed > 0) walk.currentTime = elapsed;
+        if (document.hidden) walk.pause();
+        animsRef.current.set(id, { key, anims: [walk] });
+        continue;
+      }
+      const g = m.easing === 'hop'
+        ? (2 * (m.fromY - m.apexY)) / Math.max(1, m.tUpMs) ** 2 // px/ms², from the apex height and the rise time
+        : (2 * (m.toY - m.fromY)) / Math.max(1, T) ** 2; // free fall from rest
+      const vUp = m.easing === 'hop' ? g * m.tUpMs : 0; // upward speed at take-off (px/ms)
+      const steps = Math.max(8, Math.ceil(T / 30));
+      const frames: Keyframe[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = (i / steps) * T;
+        const x = i === steps ? m.toX : m.fromX + ((m.toX - m.fromX) * t) / T;
+        const y = i === steps ? m.toY : m.fromY - vUp * t + 0.5 * g * t * t;
+        frames.push({ transform: `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px)`, offset: i / steps });
+      }
+      const anim = el.animate(frames, { duration: T, delay: Math.max(0, m.startMs - now), easing: 'linear', fill: 'both' });
+
+      if (elapsed > 0) anim.currentTime = elapsed;
+      if (document.hidden) anim.pause();
+      animsRef.current.set(id, { key, anims: [anim] });
+    }
+  });
+
   return (
     <div
       className="agent-layer"
@@ -397,26 +482,24 @@ export default function AgentLayer({ activeModuleId, lang }: Props) {
         const color = resolveAgentColor(id, settings);
         const face = a.blinking && a.mood === 'neutral' ? 'blink' : a.mood;
         const surf = surfaceTag(brain, a);
-        const isAirborne =
-          !brain.reducedMotion &&
-          (a.action === 'jump' ||
-            a.action === 'hop' ||
-            a.action === 'fall' ||
-            (a.action === 'meeting' && a.move?.easing === 'hop'));
-        const isLeaping =
-          !brain.reducedMotion && (a.action === 'hop' || (a.action === 'meeting' && a.move?.easing === 'hop'));
-        const isWalking = a.move !== null && !brain.reducedMotion && !isAirborne;
+        const isAirMove = a.move !== null && a.move.easing !== 'linear' && !brain.reducedMotion;
+        const isHopMove = isAirMove && a.move?.easing === 'hop';
+        const isFallMove = isAirMove && a.move?.easing === 'fall';
+        const isInPlaceJump = a.action === 'jump' && !brain.reducedMotion;
+        const isAirborne = isAirMove || isInPlaceJump;
+        const isWalking = a.move !== null && a.move.easing === 'linear' && !brain.reducedMotion;
         const isRunning = isWalking && (a.action === 'run' || a.action === 'chase' || a.action === 'exit');
         const isSitting = a.action === 'sit' && !brain.reducedMotion;
         const renderX = a.move ? a.move.toX : a.x;
         const renderY = a.move ? a.move.toY : a.y;
         const strideDurMs = Math.round((isRunning ? 200 : 340) / Math.max(0.5, settings.speed));
 
-        const hopClass =
-          a.action === 'jump' && !brain.reducedMotion
-            ? `agent-hop agent-hop-${a.jumpKind}`
-            : isLeaping
-              ? 'agent-hop agent-hop-leap'
+        const hopClass = isInPlaceJump
+          ? `agent-hop agent-hop-${a.jumpKind}`
+          : isHopMove
+            ? 'agent-hop agent-hop-leap'
+            : isFallMove
+              ? 'agent-hop agent-hop-fall'
               : isSitting
                 ? 'agent-hop agent-sit'
                 : 'agent-hop';
@@ -435,15 +518,13 @@ export default function AgentLayer({ activeModuleId, lang }: Props) {
             data-x={Math.round(a.x)}
             data-y={Math.round(a.y)}
             data-surface={surf}
+            data-path={a.path.length}
             data-emote={a.emote ?? ''}
             style={{
               transform: `translate(${Math.round(renderX)}px, ${Math.round(renderY)}px)`,
-              transition:
-                a.move && !brain.reducedMotion
-                  ? `transform ${a.move.durationMs}ms ${cssEasing(a.move.easing)}, opacity 120ms ease`
-                  : 'opacity 120ms ease',
+              transition: 'opacity 120ms ease',
               ['--stride-dur' as string]: `${strideDurMs}ms`,
-              ['--hop-dur' as string]: `${a.move ? a.move.durationMs : 500}ms`,
+              ['--hop-dur' as string]: `${a.move ? Math.round(a.move.durationMs) : 500}ms`,
             }}
           >
             {a.emote && surf !== 'away' && (
@@ -451,7 +532,7 @@ export default function AgentLayer({ activeModuleId, lang }: Props) {
                 <EmoteIcon emote={a.emote} scale={emoteScale} />
               </span>
             )}
-            <div key={isAirborne && a.action !== 'fall' ? `j-${a.jumpSeq}` : 'g'} className={hopClass}>
+            <div key={isAirborne ? `j-${a.jumpSeq}-${a.move?.startMs ?? 0}` : 'g'} className={hopClass}>
               <div className={a.facing === -1 ? 'agent-flip agent-flip-left' : 'agent-flip'}>
                 <AgentSprite
                   agent={id}

@@ -48,35 +48,32 @@ const AgentSprite = memo(function AgentSprite({
 
   const px = Math.round(SIZE * scale);
 
+  const svgProps = { viewBox: `0 0 ${SIZE} ${SIZE}`, width: px, height: px, shapeRendering: 'crispEdges', 'aria-hidden': true } as const;
+  const rects = (list: { x: number; y: number; w: number; fill: string }[], dy = 0) =>
+    list.map((r, i) => <rect key={i} x={r.x} y={r.y + dy} width={r.w} height={1} fill={r.fill} />);
+
+  if (layers.staticRuns) {
+    return (
+      <svg className={className ? `agent-svg ${className}` : 'agent-svg'} {...svgProps}>
+        {rects(layers.staticRuns)}
+      </svg>
+    );
+  }
+  // Walking: the two leg frames are separate <svg> elements stacked over the body, so the CSS steps() opacity swap
+  // runs on promoted layers in the compositor. Inside one <svg> (as <g> groups) every swap was a main-thread repaint:
+  // measured 7-9 % main-thread time with five agents walking, ~1000 style recalcs in 15 s.
   return (
-    <svg
-      className={className ? `agent-svg ${className}` : 'agent-svg'}
-      viewBox={`0 0 ${SIZE} ${SIZE}`}
-      width={px}
-      height={px}
-      shapeRendering="crispEdges"
-      aria-hidden="true"
-    >
-      {layers.staticRuns ? (
-        layers.staticRuns.map((r, i) => <rect key={i} x={r.x} y={r.y} width={r.w} height={1} fill={r.fill} />)
-      ) : (
-        <>
-          {layers.upperRuns!.map((r, i) => (
-            <rect key={i} x={r.x} y={r.y} width={r.w} height={1} fill={r.fill} />
-          ))}
-          <g className="agent-legs-0">
-            {layers.legs0Runs!.map((r, i) => (
-              <rect key={i} x={r.x} y={r.y + 14} width={r.w} height={1} fill={r.fill} />
-            ))}
-          </g>
-          <g className="agent-legs-1">
-            {layers.legs1Runs!.map((r, i) => (
-              <rect key={i} x={r.x} y={r.y + 14} width={r.w} height={1} fill={r.fill} />
-            ))}
-          </g>
-        </>
-      )}
-    </svg>
+    <span className={className ? `agent-sprite-stack ${className}` : 'agent-sprite-stack'} style={{ inlineSize: px, blockSize: px }}>
+      <svg className="agent-svg" {...svgProps}>
+        {rects(layers.upperRuns!)}
+      </svg>
+      <svg className="agent-legs-svg agent-legs-0" {...svgProps}>
+        {rects(layers.legs0Runs!, 14)}
+      </svg>
+      <svg className="agent-legs-svg agent-legs-1" {...svgProps}>
+        {rects(layers.legs1Runs!, 14)}
+      </svg>
+    </span>
   );
 });
 

@@ -6874,6 +6874,18 @@ button.primary:where(:hover:not(:disabled)) {
   image-rendering: pixelated;
 }
 
+.agent-sprite-stack {
+  position: relative;
+  display: block;
+}
+
+.agent-legs-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  will-change: opacity;
+}
+
 .agent-legs-1 {
   opacity: 0;
 }
@@ -6963,7 +6975,11 @@ button.primary:where(:hover:not(:disabled)) {
   }
 
   .agent-hop-leap {
-    animation: agent-jump-leap var(--hop-dur, 500ms) ease-in-out 1;
+    animation: agent-jump-leap var(--hop-dur, 500ms) linear 1;
+  }
+
+  .agent-hop-fall {
+    animation: agent-fall-squash var(--hop-dur, 300ms) linear 1;
   }
 
   .agent-sit {
@@ -7096,25 +7112,39 @@ button.primary:where(:hover:not(:disabled)) {
   }
 }
 
-/* Parabolic arc + takeoff/landing squash while hopping between 2-D text/floor surfaces. */
+/* Pure takeoff/landing squash-and-stretch while the outer element follows the WAAPI gravity parabola. */
 @keyframes agent-jump-leap {
   0% {
-    transform: translateY(0) scale(1.16, 0.84);
+    transform: scale(1.18, 0.82);
   }
-  16% {
-    transform: translateY(calc(-0.35 * var(--sprite-size, 32px))) scale(0.92, 1.1);
+  12% {
+    transform: scale(0.9, 1.12);
   }
-  50% {
-    transform: translateY(calc(-0.9 * var(--sprite-size, 32px))) scale(0.96, 1.05);
+  40%,
+  78% {
+    transform: scale(0.96, 1.04);
   }
-  84% {
-    transform: translateY(calc(-0.15 * var(--sprite-size, 32px))) scale(0.94, 1.08);
+  88% {
+    transform: scale(0.92, 1.1);
   }
-  94% {
-    transform: translateY(0) scale(1.18, 0.82);
+  95% {
+    transform: scale(1.18, 0.82);
   }
   100% {
-    transform: translateY(0) scale(1, 1);
+    transform: scale(1, 1);
+  }
+}
+
+@keyframes agent-fall-squash {
+  0%,
+  82% {
+    transform: scale(0.93, 1.08);
+  }
+  94% {
+    transform: scale(1.18, 0.82);
+  }
+  100% {
+    transform: scale(1, 1);
   }
 }
 

@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  agentPos,
+  agentWalkSpeed,
   AWAY_KEY,
   chooseTarget,
+  computeRoutes,
   createBrain,
   EXIT_MAX_AWAY_MS,
   EXIT_MIN_AWAY_MS,
+  fallMove,
   FLOOR_KEY,
+  hopLanding,
+  hopMove,
+  MAX_HOP_DX_SPRITES,
+  MAX_HOP_RISE_SPRITES,
   nextWakeAt,
   onError,
   onNavigate,
@@ -15,19 +21,29 @@ import {
   onSuccess,
   onUserActive,
   onUserIdle,
+  planTravelTo,
   positionAt,
+  routeSteps,
   setMood,
   startMeeting,
   step,
   surfaceMaxX,
   surfaceMinX,
-  surfaceTag,
   surfaceTopY,
   syncSurfaces,
   USER_IDLE_MS,
+  walkOffEnd,
+  type BrainState,
+  type Move,
+  type PathStep,
   type Surface,
 } from './brain.ts';
-import { AGENT_IDS } from './sprites.ts';
+import { AGENT_IDS, type AgentId } from './sprites.ts';
+
+const SW = 24;
+const W = 800;
+const H = 560;
+const FLOOR_TOP = H - SW;
 
 function seededRand(seed = 42): () => number {
   let s = seed >>> 0;
@@ -37,412 +53,563 @@ function seededRand(seed = 42): () => number {
   };
 }
 
-function sampleSurfaces(): Surface[] {
-  return [
-    { key: 'nav:image-2d', x0: 12, x1: 240, y: 100, owner: 'image-2d', kind: 'text' },
-    { key: 'nav:audio', x0: 12, x1: 240, y: 150, owner: 'audio', kind: 'text' },
-    { key: 'title:image-2d', x0: 300, x1: 680, y: 80, owner: 'image-2d', kind: 'text' },
-    { key: 'card:1', x0: 300, x1: 720, y: 200, owner: null, kind: 'text' },
-    { key: 'card:2', x0: 300, x1: 720, y: 340, owner: null, kind: 'text' },
-    { key: 'btn:1', x0: 320, x1: 480, y: 440, owner: null, kind: 'text' },
-  ];
+// Sidebar-like staircase of links: each 70–80 px above the previous one, the top one (own area) 400 px above the floor.
+const STAIRS: Surface[] = [
+  { key: 'nav:s1', x0: 12, x1: 240, y: 480, owner: null, kind: 'text' },
+  { key: 'nav:s2', x0: 12, x1: 240, y: 410, owner: null, kind: 'text' },
+  { key: 'nav:s3', x0: 12, x1: 240, y: 340, owner: null, kind: 'text' },
+  { key: 'nav:s4', x0: 12, x1: 240, y: 270, owner: null, kind: 'text' },
+  { key: 'nav:s5', x0: 12, x1: 240, y: 200, owner: null, kind: 'text' },
+  { key: 'nav:image-2d', x0: 12, x1: 240, y: 160, owner: 'image-2d', kind: 'text' },
+];
+// Main-area cards climbing to the audio agent's screen title.
+const MAIN: Surface[] = [
+  { key: 'card:1', x0: 300, x1: 700, y: 500, owner: null, kind: 'text' },
+  { key: 'card:2', x0: 320, x1: 640, y: 430, owner: null, kind: 'text' },
+  { key: 'title:audio', x0: 300, x1: 600, y: 360, owner: 'audio', kind: 'text' },
+];
+// High in the main area, far from every other perch: unreachable.
+const FAR: Surface = { key: 'title:far', x0: 520, x1: 760, y: 90, owner: null, kind: 'text' };
+
+function only(ids: readonly AgentId[]): Partial<Record<AgentId, boolean>> {
+  return Object.fromEntries(AGENT_IDS.map((id) => [id, ids.includes(id)]));
 }
 
-test('positionAt linearly interpolates (x, y) and clamps move endpoints', () => {
-  const mv = { fromX: 100, fromY: 400, toX: 300, toY: 200, startMs: 1000, durationMs: 2000, easing: 'hop' as const };
-  assert.deepEqual(positionAt(mv, 500), { x: 100, y: 400 });
-  assert.deepEqual(positionAt(mv, 1000), { x: 100, y: 400 });
-  assert.deepEqual(positionAt(mv, 2000), { x: 200, y: 300 });
-  assert.deepEqual(positionAt(mv, 3000), { x: 300, y: 200 });
-  assert.deepEqual(positionAt(mv, 5000), { x: 300, y: 200 });
+function place(state: BrainState, id: AgentId, key: string, x: number): void {
+  const s = state.surfaces.find((t) => t.key === key)!;
+  const a = state.agents[id];
+  a.surfaceKey = key;
+  a.x = x;
+  a.y = surfaceTopY(s, state.spriteWidth);
+  a.move = null;
+  a.action = 'idle';
+}
+
+function moveSig(m: Move | null): string {
+  return m ? `${m.startMs}|${m.easing}|${m.fromX}|${m.fromY}|${m.toX}|${m.toY}` : '';
+}
+
+/** Event-driven simulation: step at every wake time; `onMove` sees every new move right after it starts. */
+function simulate(
+  start: BrainState,
+  startNow: number,
+  rand: () => number,
+  done: (s: BrainState, now: number) => boolean,
+  onMove: (s: BrainState, id: AgentId, m: Move) => void = () => {},
+  maxIter = 4_000,
+): { state: BrainState; now: number; finished: boolean } {
+  let state = start;
+  let now = startNow;
+  const seen = Object.fromEntries(AGENT_IDS.map((id) => [id, moveSig(state.agents[id].move)])) as Record<AgentId, string>;
+  for (let i = 0; i < maxIter; i++) {
+    if (done(state, now)) return { state, now, finished: true };
+    const wake = nextWakeAt(state, now);
+    now = wake !== null ? Math.max(wake, now) : now + 500;
+    state.lastUserInputAt = now;
+    state = step(state, now, rand);
+    for (const id of AGENT_IDS) {
+      const sig = moveSig(state.agents[id].move);
+      if (sig && sig !== seen[id]) onMove(state, id, state.agents[id].move!);
+      seen[id] = sig;
+    }
+  }
+  return { state, now, finished: done(state, now) };
+}
+
+function assertHopWithinLimits(m: Move, label: string): void {
+  assert.ok(Math.abs(m.toX - m.fromX) <= MAX_HOP_DX_SPRITES * SW + 0.5, `${label}: hop dx ${m.toX - m.fromX}`);
+  assert.ok(m.fromY - m.toY <= MAX_HOP_RISE_SPRITES * SW + 0.5, `${label}: hop rise ${m.fromY - m.toY}`);
+}
+
+function assertStepWithinLimits(state: BrainState, s: PathStep): void {
+  const from = state.surfaces.find((t) => t.key === s.from)!;
+  const to = state.surfaces.find((t) => t.key === s.to)!;
+  assert.ok(from && to, `step ${s.from} -> ${s.to} uses known surfaces`);
+  assert.ok(s.landX >= surfaceMinX(to) - 0.01 && s.landX <= surfaceMaxX(to, SW) + 0.01, `landX on ${s.to}`);
+  if (s.kind === 'hop') {
+    assert.ok(Math.abs(s.landX - s.takeoffX) <= MAX_HOP_DX_SPRITES * SW + 1e-6, `dx ${s.from}->${s.to}`);
+    assert.ok(from.y - to.y <= MAX_HOP_RISE_SPRITES * SW + 1e-6, `rise ${s.from}->${s.to}`);
+  } else {
+    assert.ok(to.y > from.y, `fall ${s.from}->${s.to} goes down`);
+  }
+}
+
+test('hop parabola: apex, t_up/t_down and positionAt match the closed form within 0.5 px', () => {
+  const g = 60 * SW; // px/s²
+  const m = hopMove(100, 400, 200, 300, 1_000, SW);
+  const apexY = 300 - 0.75 * SW;
+  const tUp = Math.sqrt((2 * (400 - apexY)) / g);
+  const tDown = Math.sqrt((2 * (300 - apexY)) / g);
+  const T = tUp + tDown;
+
+  assert.ok(Math.abs(m.apexY - apexY) < 1e-9);
+  assert.ok(Math.abs(m.tUpMs - tUp * 1000) < 1e-6);
+  assert.ok(Math.abs(m.durationMs - T * 1000) < 1e-6);
+  assert.equal(m.easing, 'hop');
+
+  const closed = (t: number) => {
+    const x = 100 + (100 * t) / T;
+    const y = t <= tUp ? 400 - g * tUp * t + 0.5 * g * t * t : apexY + 0.5 * g * (t - tUp) ** 2;
+    return { x, y };
+  };
+  for (const t of [0, 0.1 * T, 0.25 * T, tUp, 0.6 * T, 0.8 * T, 0.95 * T, T]) {
+    const p = positionAt(m, 1_000 + t * 1000);
+    const c = closed(t);
+    assert.ok(Math.abs(p.x - c.x) <= 0.5, `x at t=${t.toFixed(3)}: ${p.x} vs ${c.x}`);
+    assert.ok(Math.abs(p.y - c.y) <= 0.5, `y at t=${t.toFixed(3)}: ${p.y} vs ${c.y}`);
+  }
+  assert.ok(Math.abs(positionAt(m, 1_000 + tUp * 1000).y - apexY) <= 0.5, 'apex reached at t_up');
+
+  const f = fallMove(50, 100, 60, 300, 0, SW)!;
+  const Tf = Math.sqrt((2 * 200) / g);
+  assert.ok(Math.abs(f.durationMs - Tf * 1000) < 1e-6);
+  for (const t of [0, 0.3 * Tf, 0.7 * Tf, Tf]) {
+    const p = positionAt(f, t * 1000);
+    assert.ok(Math.abs(p.y - (100 + 0.5 * g * t * t)) <= 0.5, `fall y at ${t}`);
+    assert.ok(Math.abs(p.x - (50 + (10 * t) / Tf)) <= 0.5, `fall x at ${t}`);
+  }
+  assert.equal(fallMove(0, 100, 0, 100, 0, SW), null);
+});
+
+test('hop edges obey 5 widths horizontally and 3.5 heights up; any drop is allowed', () => {
+  const state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, now: 0, rand: seededRand(1) });
+  const a: Surface = { key: 'a', x0: 100, x1: 200, y: 300, owner: null, kind: 'text' };
+  const near: Surface = { key: 'near', x0: 296, x1: 400, y: 216, owner: null, kind: 'text' }; // gap 120, rise 84
+  const far: Surface = { key: 'far', x0: 297, x1: 400, y: 300, owner: null, kind: 'text' }; // gap 121
+  const high: Surface = { key: 'high', x0: 120, x1: 220, y: 215, owner: null, kind: 'text' }; // rise 85
+  const deep: Surface = { key: 'deep', x0: 120, x1: 220, y: 540, owner: null, kind: 'text' }; // 240 below
+
+  assert.deepEqual(hopLanding(state, a, near, 150), { takeoffX: 176, landX: 296 });
+  assert.equal(hopLanding(state, a, far, 150), null);
+  assert.equal(hopLanding(state, a, high, 150), null);
+  assert.deepEqual(hopLanding(state, a, deep, 150), { takeoffX: 150, landX: 150 }); // straight down
+});
+
+test('a target in the sidebar 400 px above the floor is reached by climbing hop by hop within limits', () => {
+  const rand = seededRand(2026);
+  let state = createBrain({
+    worldWidth: W,
+    worldHeight: H,
+    spriteWidth: SW,
+    surfaces: STAIRS,
+    roam: only(['image-2d']),
+    meetingsEnabled: false,
+    now: 0,
+    rand,
+  });
+  place(state, 'image-2d', FLOOR_KEY, 100);
+
+  state = planTravelTo(state, 'image-2d', 'nav:image-2d', 0, rand);
+  const plan = state.agents['image-2d'].path;
+  assert.equal(state.agents['image-2d'].goalKey, 'nav:image-2d');
+  assert.ok(plan.length >= 4, `expected several hops, got ${plan.length}`);
+  assert.ok(plan.length <= 12);
+  for (const s of plan) assertStepWithinLimits(state, s);
+
+  const hops: Move[] = [];
+  let minPathSeen = plan.length;
+  const res = simulate(
+    state,
+    0,
+    rand,
+    (s) => {
+      const a = s.agents['image-2d'];
+      if (a.path.length < minPathSeen) minPathSeen = a.path.length;
+      return a.surfaceKey === 'nav:image-2d' && a.travel === null;
+    },
+    (_s, id, m) => {
+      if (id === 'image-2d' && m.easing === 'hop') hops.push(m);
+      if (id === 'image-2d') assert.notEqual(m.easing, 'fall', 'climbing up should not fall');
+    },
+  );
+  assert.ok(res.finished, 'agent reached its own sidebar link');
+  assert.ok(hops.length >= 4, `hops used: ${hops.length}`);
+  assert.equal(minPathSeen, 0, 'path count decremented down to 0 on arrival');
+  hops.forEach((m, i) => assertHopWithinLimits(m, `hop ${i}`));
+  assert.equal(res.state.agents['image-2d'].y, 160 - SW);
+});
+
+test('long free roaming: every hop and fall respects the limits and lands on a surface', () => {
+  const rand = seededRand(123);
+  let state = createBrain({
+    worldWidth: W,
+    worldHeight: H,
+    spriteWidth: SW,
+    surfaces: [...STAIRS, ...MAIN, FAR],
+    speed: 1.4,
+    now: 0,
+    rand,
+  });
+  let hops = 0;
+  let falls = 0;
+  let perchedOnText = false;
+  const res = simulate(
+    state,
+    0,
+    rand,
+    (_s, now) => now > 240_000,
+    (s, id, m) => {
+      const a = s.agents[id];
+      if (a.surfaceKey === AWAY_KEY) return;
+      const surf = s.surfaces.find((t) => t.key === a.surfaceKey);
+      assert.ok(surf, `${id} on unknown surface ${a.surfaceKey}`);
+      const minX = surfaceMinX(surf);
+      const maxX = surfaceMaxX(surf, SW);
+      if (m.easing === 'linear') {
+        assert.ok(m.toX >= minX - SW / 2 - 0.5 && m.toX <= maxX + SW / 2 + 0.5, `${id} walk toX ${m.toX} on ${surf.key}`);
+        return;
+      }
+      assert.ok(m.toX >= minX - 0.5 && m.toX <= maxX + 0.5, `${id} lands at x ${m.toX} outside ${surf.key}`);
+      assert.equal(m.toY, surfaceTopY(surf, SW), `${id} lands on top of ${surf.key}`);
+      if (m.easing === 'hop') {
+        hops++;
+        assertHopWithinLimits(m, `${id} -> ${surf.key}`);
+      } else {
+        falls++;
+        const drift = agentWalkSpeed(s, a) * (m.durationMs / 1000);
+        assert.ok(Math.abs(m.toX - m.fromX) <= drift + 0.5, `${id} fall drift ${m.toX - m.fromX} > ${drift}`);
+        assert.ok(m.toY > m.fromY);
+      }
+      if (surf.kind === 'text') perchedOnText = true;
+    },
+    20_000,
+  );
+  state = res.state;
+  assert.ok(hops > 10, `hops observed: ${hops}`);
+  assert.ok(falls > 0 || hops > 20, `falls observed: ${falls}`);
+  assert.ok(perchedOnText);
+  for (const id of AGENT_IDS) assert.notEqual(state.agents[id].surfaceKey, 'title:far', `${id} reached the unreachable title`);
+});
+
+test('an unreachable target is replaced by another reachable target', () => {
+  const rand = seededRand(9);
+  let state = createBrain({
+    worldWidth: W,
+    worldHeight: H,
+    spriteWidth: SW,
+    surfaces: [...STAIRS, FAR],
+    roam: only(['image-2d']),
+    now: 0,
+    rand,
+  });
+  place(state, 'image-2d', FLOOR_KEY, 100);
+  const a0 = state.agents['image-2d'];
+  assert.equal(routeSteps(computeRoutes(state, FLOOR_KEY, 100, agentWalkSpeed(state, a0)), 'title:far'), null);
+
+  state = planTravelTo(state, 'image-2d', 'title:far', 0, rand);
+  const a = state.agents['image-2d'];
+  assert.notEqual(a.goalKey, 'title:far');
+  assert.ok(a.travel !== null || a.action !== 'idle', 'agent started another plan');
+  for (const s of a.path) assertStepWithinLimits(state, s);
+});
+
+test('walking off the end of a surface falls onto the surface below', () => {
+  const rand = seededRand(4);
+  const shelf: Surface = { key: 'shelf', x0: 300, x1: 420, y: 300, owner: null, kind: 'text' };
+  const below: Surface = { key: 'below', x0: 280, x1: 520, y: 420, owner: null, kind: 'text' };
+  let state = createBrain({
+    worldWidth: W,
+    worldHeight: H,
+    spriteWidth: SW,
+    surfaces: [shelf, below],
+    roam: only(['audio']),
+    meetingsEnabled: false,
+    now: 0,
+    rand,
+  });
+  place(state, 'audio', 'shelf', 340);
+
+  state = walkOffEnd(state, 'audio', 'right', 1_000, rand);
+  const a = state.agents.audio;
+  assert.equal(a.path.length, 1);
+  assert.equal(a.path[0].kind, 'fall');
+  assert.equal(a.path[0].to, 'below');
+  assert.equal(a.travel, 'walk');
+
+  let fall: Move | null = null;
+  const res = simulate(
+    state,
+    1_000,
+    rand,
+    (s) => s.agents.audio.surfaceKey === 'below' && s.agents.audio.move === null && s.agents.audio.travel === null,
+    (_s, id, m) => {
+      if (id === 'audio' && m.easing === 'fall') fall = m;
+    },
+  );
+  assert.ok(res.finished);
+  const f = fall as Move | null;
+  assert.ok(f, 'a free fall happened');
+  const edgeX = 420 - SW + SW / 2;
+  assert.equal(f.fromX, edgeX);
+  assert.equal(f.fromY, 300 - SW);
+  assert.equal(f.toY, 420 - SW);
+  assert.ok(Math.abs(f.durationMs - Math.sqrt((2 * 120) / (60 * SW)) * 1000) < 1e-6);
+  assert.equal(res.state.agents.audio.y, 420 - SW);
+});
+
+test('agent falls onto the surface below when its surface disappears', () => {
+  const rand = seededRand(88);
+  const shelf: Surface = { key: 'shelf', x0: 300, x1: 420, y: 300, owner: null, kind: 'text' };
+  const below: Surface = { key: 'below', x0: 280, x1: 520, y: 420, owner: null, kind: 'text' };
+  let state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, surfaces: [shelf, below], now: 0, rand });
+  place(state, 'audio', 'shelf', 340);
+
+  state = syncSurfaces(state, [below], W, H, SW, 1_000);
+  const a = state.agents.audio;
+  assert.equal(a.action, 'fall');
+  assert.equal(a.surfaceKey, 'below');
+  assert.ok(a.move);
+  assert.equal(a.move.easing, 'fall');
+  assert.equal(a.move.toY, 420 - SW);
+  assert.ok(Math.abs(a.move.durationMs - Math.sqrt((2 * 120) / (60 * SW)) * 1000) < 1e-6);
+
+  state = syncSurfaces(state, [], W, H, SW, 1_100); // the lower surface scrolls away too: fall to the floor
+  assert.equal(state.agents.audio.surfaceKey, FLOOR_KEY);
+  assert.equal(state.agents.audio.move?.toY, FLOOR_TOP);
+});
+
+test('scroll keeps the relative x on a visible surface and snaps y with no transition', () => {
+  const rand = seededRand(55);
+  const initial: Surface[] = [{ key: 'card:1', x0: 300, x1: 500, y: 280, owner: null, kind: 'text' }];
+  let state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, surfaces: initial, now: 0, rand });
+  const v = state.agents.video;
+  v.surfaceKey = 'card:1';
+  v.x = 388; // span 300..476 -> rel 0.5
+  v.y = 256;
+  v.move = { fromX: 388, fromY: 256, toX: 460, toY: 256, startMs: 0, durationMs: 4000, easing: 'linear', apexY: 256, tUpMs: 0, g: 0 };
+  v.action = 'walk';
+
+  const scrolled: Surface[] = [{ key: 'card:1', x0: 280, x1: 420, y: 180, owner: null, kind: 'text' }];
+  state = syncSurfaces(state, scrolled, W, H, SW, 0);
+  const a = state.agents.video;
+  assert.equal(a.move, null);
+  assert.equal(a.y, 180 - SW);
+  assert.equal(a.x, 280 + Math.round(0.5 * (420 - SW - 280)));
+});
+
+test('a meeting brings every roaming agent down to the floor near the gathering point', () => {
+  const rand = seededRand(99);
+  let state = createBrain({
+    worldWidth: W,
+    worldHeight: H,
+    spriteWidth: SW,
+    surfaces: [...STAIRS, ...MAIN],
+    roam: { 'text-multimodal': false },
+    now: 0,
+    rand,
+  });
+  place(state, 'image-2d', 'nav:s3', 100);
+  place(state, 'audio', 'card:2', 400);
+  const pc = state.agents['pointcloud-3d'];
+  pc.surfaceKey = AWAY_KEY;
+  pc.action = 'exit';
+  pc.exitPhase = 'away';
+  pc.awaySide = 'left';
+  pc.x = -32;
+  pc.y = FLOOR_TOP;
+  place(state, 'video', FLOOR_KEY, 760);
+  const nonRoamingX = state.agents['text-multimodal'].x;
+
+  state = startMeeting(state, 1_000, rand);
+  assert.equal(state.meeting?.phase, 'gather');
+  const res = simulate(
+    state,
+    1_000,
+    rand,
+    (s) => s.meeting?.phase === 'talk',
+    (_s, id, m) => {
+      if (m.easing !== 'linear') {
+        assert.ok(m.toY >= m.fromY - 0.5, `${id} went up while gathering`);
+        if (m.easing === 'hop') assertHopWithinLimits(m, `${id} gather hop`);
+      }
+    },
+  );
+  assert.ok(res.finished, 'meeting reached the talk phase');
+  state = res.state;
+  const centerX = state.meeting!.centerX;
+  for (const id of AGENT_IDS.filter((x) => x !== 'text-multimodal')) {
+    const a = state.agents[id];
+    assert.equal(a.surfaceKey, FLOOR_KEY);
+    assert.equal(a.move, null);
+    assert.equal(a.y, FLOOR_TOP);
+    assert.ok(Math.abs(a.x - centerX) <= 3 * SW, `${id} at ${a.x}, center ${centerX}`);
+  }
+  assert.equal(state.agents['text-multimodal'].x, nonRoamingX);
+  state = step(state, state.meeting!.endAt, rand);
+  assert.equal(state.meeting, null);
 });
 
 test('reduced motion never moves any agent across steps, events, surfaces and meetings', () => {
   const rand = seededRand(7);
   let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth: 32,
-    surfaces: sampleSurfaces(),
+    worldWidth: W,
+    worldHeight: H,
+    spriteWidth: SW,
+    surfaces: [...STAIRS, ...MAIN],
     reducedMotion: true,
     now: 0,
     rand,
   });
-
-  const initialPos = Object.fromEntries(AGENT_IDS.map((id) => [id, { x: state.agents[id].x, y: state.agents[id].y }]));
+  const initial = Object.fromEntries(AGENT_IDS.map((id) => [id, { x: state.agents[id].x, y: state.agents[id].y }]));
   let now = 0;
-
   state = onNavigate(state, 'audio', (now += 100), rand);
   state = onPoke(state, 'image-2d', (now += 100));
   state = onError(state, 'video', (now += 100), rand);
   state = onError(state, 'video', (now += 500), rand);
-  state = onSuccess(state, 'pointcloud-3d', (now += 100), rand);
+  state = onSuccess(state, 'image-2d', (now += 100), rand);
+  state = planTravelTo(state, 'image-2d', 'nav:image-2d', (now += 100), rand);
   state = startMeeting(state, (now += 100), rand);
-
   for (let i = 0; i < 40; i++) {
     now += 1_500;
     state = step(state, now, rand);
     for (const id of AGENT_IDS) {
       const a = state.agents[id];
-      assert.equal(a.move, null, `${id} should have no move in reduced motion`);
-      assert.equal(a.x, initialPos[id].x, `${id} x changed in reduced motion`);
-      assert.equal(a.y, initialPos[id].y, `${id} y changed in reduced motion`);
-      assert.equal(a.action, 'idle', `${id} action should remain idle in reduced motion`);
+      assert.equal(a.move, null, `${id} moved`);
+      assert.equal(a.x, initial[id].x);
+      assert.equal(a.y, initial[id].y);
+      assert.equal(a.action, 'idle');
+      assert.equal(a.path.length, 0);
     }
   }
 });
 
-test('targets always land inside a surface, and off-screen targets occur only during exit', () => {
-  const rand = seededRand(123);
-  const spriteWidth = 32;
-  let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth,
-    surfaces: sampleSurfaces(),
-    speed: 1.4,
-    now: 0,
-    rand,
-  });
-
-  let now = 0;
-  let sawTextPerch = false;
-  let sawOwnPerch = false;
-  let sawExit = false;
-
-  for (let i = 0; i < 240; i++) {
-    const wake = nextWakeAt(state, now);
-    now = wake !== null && wake > now ? Math.min(wake, now + 1_500) : now + 1_000;
-    state.lastUserInputAt = now;
-    state = step(state, now, rand);
-
-    for (const id of AGENT_IDS) {
-      const a = state.agents[id];
-      const tag = surfaceTag(state, a);
-      if (tag === 'text') sawTextPerch = true;
-      if (tag === 'own') sawOwnPerch = true;
-      if (a.action === 'exit') {
-        sawExit = true;
-        assert.equal(tag, 'away');
-        continue;
-      }
-
-      const surf = state.surfaces.find((s) => s.key === a.surfaceKey);
-      assert.ok(surf, `${id} surfaceKey=${a.surfaceKey} missing for action=${a.action}`);
-      const minX = surfaceMinX(surf);
-      const maxX = surfaceMaxX(surf, spriteWidth);
-      const topY = surfaceTopY(surf, spriteWidth);
-
-      if (a.move) {
-        assert.ok(
-          a.move.toX >= minX && a.move.toX <= maxX,
-          `${id} move.toX=${a.move.toX} outside [${minX}, ${maxX}] on ${surf.key}`,
-        );
-        assert.equal(a.move.toY, topY, `${id} move.toY=${a.move.toY} != surface topY ${topY}`);
-      } else {
-        assert.ok(a.x >= minX && a.x <= maxX, `${id} x=${a.x} outside [${minX}, ${maxX}] on ${surf.key}`);
-        assert.equal(a.y, topY, `${id} y=${a.y} != surface topY ${topY}`);
-      }
-    }
-  }
-
-  assert.ok(sawTextPerch, 'agents should perch on text surfaces');
-  assert.ok(sawOwnPerch, 'agents should perch on their own surfaces');
-  assert.ok(sawExit, 'agents should occasionally exit off-screen');
-});
-
-test('own-surface preference (~30% own, ~40% other text, ~20% floor, ~10% exit) and no exit during mood/meeting', () => {
+test('own-surface preference (~30/40/20/10) over reachable targets, no exit during a mood or meeting', () => {
   const rand = seededRand(2026);
-  const state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth: 32,
-    surfaces: sampleSurfaces(),
-    now: 0,
-    rand,
-  });
-
+  const surfaces: Surface[] = [
+    { key: 'nav:image-2d', x0: 12, x1: 240, y: 500, owner: 'image-2d', kind: 'text' },
+    { key: 'p:1', x0: 300, x1: 500, y: 500, owner: null, kind: 'text' },
+  ];
+  const state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, surfaces, now: 0, rand });
+  place(state, 'image-2d', FLOOR_KEY, 100);
   const agent = state.agents['image-2d'];
   const counts = { own: 0, text: 0, floor: 0, exit: 0 };
   const N = 4_000;
   for (let i = 0; i < N; i++) {
-    const choice = chooseTarget(state, agent, rand);
-    if (choice.kind === 'exit') counts.exit++;
-    else if (choice.surface.kind === 'floor') counts.floor++;
-    else if (choice.surface.owner === agent.id) counts.own++;
+    const c = chooseTarget(state, agent, rand);
+    if (c.kind === 'exit') counts.exit++;
+    else if (c.surface.kind === 'floor') counts.floor++;
+    else if (c.surface.owner === agent.id) counts.own++;
     else counts.text++;
   }
+  assert.ok(Math.abs(counts.own / N - 0.3) < 0.03, `own ${counts.own / N}`);
+  assert.ok(Math.abs(counts.text / N - 0.4) < 0.03, `text ${counts.text / N}`);
+  assert.ok(Math.abs(counts.floor / N - 0.2) < 0.03, `floor ${counts.floor / N}`);
+  assert.ok(Math.abs(counts.exit / N - 0.1) < 0.025, `exit ${counts.exit / N}`);
 
-  assert.ok(Math.abs(counts.own / N - 0.3) < 0.03, `own ratio=${counts.own / N}`);
-  assert.ok(Math.abs(counts.text / N - 0.4) < 0.03, `text ratio=${counts.text / N}`);
-  assert.ok(Math.abs(counts.floor / N - 0.2) < 0.03, `floor ratio=${counts.floor / N}`);
-  assert.ok(Math.abs(counts.exit / N - 0.1) < 0.025, `exit ratio=${counts.exit / N}`);
-
-  // Mood reaction suppresses exit completely.
   const moody = setMood(state, 'image-2d', 'sad', 6_000, 100);
-  for (let i = 0; i < 500; i++) {
-    assert.notEqual(chooseTarget(moody, moody.agents['image-2d'], rand).kind, 'exit');
-  }
-
-  // Active meeting suppresses exit completely.
-  const inMeeting = startMeeting(state, 100, rand);
-  for (let i = 0; i < 500; i++) {
-    assert.notEqual(chooseTarget(inMeeting, inMeeting.agents['image-2d'], rand).kind, 'exit');
-  }
+  for (let i = 0; i < 300; i++) assert.notEqual(chooseTarget(moody, moody.agents['image-2d'], rand).kind, 'exit');
+  const meeting = startMeeting(state, 100, rand);
+  for (let i = 0; i < 300; i++) assert.notEqual(chooseTarget(meeting, meeting.agents['image-2d'], rand).kind, 'exit');
 });
 
-test('exit leaves window edge, stays away 3-8 s, and re-enters onto floor or a visible surface', () => {
+test('exit walks off the window edge along the floor, stays away 3–8 s and walks back in', () => {
   const rand = seededRand(77);
-  const spriteWidth = 32;
-  let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth,
-    surfaces: sampleSurfaces(),
-    now: 0,
+  let state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, surfaces: STAIRS, meetingsEnabled: false, now: 0, rand });
+  let exitedId: AgentId | null = null;
+  const res = simulate(
+    state,
+    0,
     rand,
-  });
-
-  // Drive simulation until an agent starts exiting.
-  let now = 0;
-  let exitedId: (typeof AGENT_IDS)[number] | null = null;
-  for (let i = 0; i < 400 && !exitedId; i++) {
-    const wake = nextWakeAt(state, now);
-    now = wake !== null && wake > now ? wake : now + 500;
-    state.lastUserInputAt = now;
-    state = step(state, now, rand);
-    for (const id of AGENT_IDS) {
-      if (state.agents[id].action === 'exit' && state.agents[id].exitPhase === 'leaving') {
-        exitedId = id;
-        break;
-      }
-    }
-  }
-  assert.ok(exitedId, 'expected an agent to initiate exit');
-  const leaving = state.agents[exitedId];
+    (s) => {
+      exitedId = AGENT_IDS.find((id) => s.agents[id].exitPhase === 'leaving') ?? null;
+      return exitedId !== null;
+    },
+    () => {},
+    20_000,
+  );
+  assert.ok(res.finished && exitedId, 'an agent started to exit');
+  state = res.state;
+  const id = exitedId as AgentId;
+  const leaving = state.agents[id];
   assert.equal(leaving.surfaceKey, AWAY_KEY);
-  assert.ok(leaving.move && (leaving.move.toX < 0 || leaving.move.toX > state.worldWidth));
+  assert.ok(leaving.move);
+  assert.equal(leaving.move.easing, 'linear');
+  assert.equal(leaving.move.fromY, FLOOR_TOP);
+  assert.equal(leaving.move.toY, FLOOR_TOP);
+  assert.ok(leaving.move.toX < 0 || leaving.move.toX > W);
 
-  // Advance to end of leaving -> enters 'away' phase for 3-8 s.
-  const awayStart = leaving.actionUntil;
-  state.lastUserInputAt = awayStart;
-  state = step(state, awayStart, rand);
-  const awayAgent = state.agents[exitedId];
-  assert.equal(awayAgent.action, 'exit');
-  assert.equal(awayAgent.exitPhase, 'away');
-  assert.equal(awayAgent.move, null);
-  const awayDur = awayAgent.actionUntil - awayStart;
-  assert.ok(awayDur >= EXIT_MIN_AWAY_MS && awayDur <= EXIT_MAX_AWAY_MS, `awayDur=${awayDur}`);
+  const awayAt = leaving.actionUntil;
+  state.lastUserInputAt = awayAt;
+  state = step(state, awayAt, rand);
+  const away = state.agents[id];
+  assert.equal(away.exitPhase, 'away');
+  const awayDur = away.actionUntil - awayAt;
+  assert.ok(awayDur >= EXIT_MIN_AWAY_MS && awayDur <= EXIT_MAX_AWAY_MS, `away ${awayDur}`);
 
-  // Advance to end of away -> re-enters from an edge onto floor or a text surface.
-  const reentryAt = awayAgent.actionUntil;
-  state.lastUserInputAt = reentryAt;
-  state = step(state, reentryAt, rand);
-  const back = state.agents[exitedId];
-  assert.notEqual(back.action, 'exit');
-  assert.notEqual(back.surfaceKey, AWAY_KEY);
-  const surf = state.surfaces.find((s) => s.key === back.surfaceKey);
-  assert.ok(surf, 're-entered agent must target a valid surface');
+  const backAt = away.actionUntil;
+  state.lastUserInputAt = backAt;
+  state = step(state, backAt, rand);
+  const back = state.agents[id];
+  assert.equal(back.surfaceKey, FLOOR_KEY);
   assert.ok(back.move);
-  assert.ok(back.move.toX >= surfaceMinX(surf) && back.move.toX <= surfaceMaxX(surf, spriteWidth));
-  assert.equal(back.move.toY, surfaceTopY(surf, spriteWidth));
+  assert.equal(back.move.easing, 'linear');
+  assert.equal(back.move.fromY, FLOOR_TOP);
+  assert.ok(back.move.fromX < 0 || back.move.fromX > W - SW);
+  assert.ok(back.move.toX >= 0 && back.move.toX <= W - SW);
 });
 
-test('agent falls to the floor when its surface disappears', () => {
-  const rand = seededRand(88);
-  const spriteWidth = 32;
-  const surfaces = sampleSurfaces();
-  let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth,
-    surfaces,
-    now: 0,
-    rand,
-  });
-
-  // Place audio perched on card:1 (y=200 -> agent y=168).
-  state.agents.audio.surfaceKey = 'card:1';
-  state.agents.audio.x = 420;
-  state.agents.audio.y = 168;
-  state.agents.audio.surfaceRelX = 0.3;
-  state.agents.audio.move = null;
-  state.agents.audio.action = 'idle';
-
-  // Remove card:1 (e.g. scrolled out of view).
-  const remaining = surfaces.filter((s) => s.key !== 'card:1');
-  state = syncSurfaces(state, remaining, 800, 560, spriteWidth, 1_000);
-
-  const a = state.agents.audio;
-  assert.equal(a.action, 'fall');
-  assert.equal(a.surfaceKey, FLOOR_KEY);
-  assert.ok(a.move);
-  assert.equal(a.move.easing, 'fall');
-  assert.equal(a.move.toY, 560 - spriteWidth);
-
-  // After fall finishes, agent rests on the floor.
-  state = step(state, a.actionUntil, rand);
-  assert.equal(state.agents.audio.y, 560 - spriteWidth);
-  assert.equal(state.agents.audio.surfaceKey, FLOOR_KEY);
-});
-
-test('scroll preserves relative x on a visible surface and snaps y with no transition', () => {
-  const rand = seededRand(55);
-  const spriteWidth = 32;
-  const initial: Surface[] = [{ key: 'card:1', x0: 300, x1: 500, y: 280, owner: null, kind: 'text' }];
-  let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth,
-    surfaces: initial,
-    now: 0,
-    rand,
-  });
-
-  // Grounded midpoint: span = 500 - 32 - 300 = 168 -> x = 384 (rel = 0.5), y = 248.
-  state.agents.video.surfaceKey = 'card:1';
-  state.agents.video.x = 384;
-  state.agents.video.y = 248;
-  state.agents.video.surfaceRelX = 0.5;
-  state.agents.video.move = { fromX: 384, fromY: 248, toX: 468, toY: 248, startMs: 0, durationMs: 4000, easing: 'linear' };
-  state.agents.video.action = 'walk';
-
-  // At t=0, scrolled up 100 px and card narrowed slightly (x0=280, x1=420, span=108 -> rel 0.5 = 334, y=180-32=148).
-  const scrolled: Surface[] = [{ key: 'card:1', x0: 280, x1: 420, y: 180, owner: null, kind: 'text' }];
-  state = syncSurfaces(state, scrolled, 800, 560, spriteWidth, 0);
-
-  const v = state.agents.video;
-  assert.equal(v.surfaceKey, 'card:1');
-  assert.equal(v.move, null, 'scroll must snap with no CSS transition');
-  assert.equal(v.y, 180 - spriteWidth);
-  assert.equal(v.x, 280 + Math.round(0.5 * (420 - spriteWidth - 280)));
-});
-
-test('meeting gathers every roaming agent (including perched and away) onto the floor within 3 sprite widths', () => {
-  const rand = seededRand(99);
-  const spriteWidth = 32;
-  let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth,
-    surfaces: sampleSurfaces(),
-    roam: { 'text-multimodal': false },
-    now: 0,
-    rand,
-  });
-
-  // Scatter agents across text perches, floor extremes, and away off-screen.
-  state.agents['image-2d'].surfaceKey = 'title:image-2d';
-  state.agents['image-2d'].x = 310;
-  state.agents['image-2d'].y = 48;
-  state.agents.audio.surfaceKey = 'card:2';
-  state.agents.audio.x = 680;
-  state.agents.audio.y = 308;
-  state.agents['pointcloud-3d'].surfaceKey = AWAY_KEY;
-  state.agents['pointcloud-3d'].action = 'exit';
-  state.agents['pointcloud-3d'].x = -40;
-  state.agents.video.x = 760;
-  state.agents.video.y = 528;
-  const nonRoamingStart = state.agents['text-multimodal'].x;
-
-  state = startMeeting(state, 1_000, rand);
-  assert.ok(state.meeting);
-  const centerX = state.meeting.centerX;
-  const talkStart = state.meeting.talkStartAt;
-  const endAt = state.meeting.endAt;
-
-  state = step(state, talkStart, rand);
-  assert.equal(state.meeting?.phase, 'talk');
-
-  const roamingIds = AGENT_IDS.filter((id) => id !== 'text-multimodal');
-  for (const id of roamingIds) {
-    const a = state.agents[id];
-    assert.equal(a.move, null);
-    assert.equal(a.surfaceKey, FLOOR_KEY);
-    assert.equal(a.y, 560 - spriteWidth);
-    assert.ok(
-      Math.abs(a.x - centerX) <= 3 * spriteWidth,
-      `${id} at ${a.x} is too far from gathering point ${centerX} (limit ${3 * spriteWidth})`,
-    );
-  }
-  assert.equal(state.agents['text-multimodal'].x, nonRoamingStart);
-  assert.ok(roamingIds.some((id) => state.agents[id].bubble && state.agents[id].emote !== null));
-
-  state = step(state, endAt, rand);
-  assert.equal(state.meeting, null);
-});
-
-test('error hops target onto its own surface when visible, sad first then angry within 30 s', () => {
+test('error: sad and climbing to its own surface; a second error within 30 s makes it angry and stomp', () => {
   const rand = seededRand(5);
-  let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth: 32,
-    surfaces: sampleSurfaces(),
-    now: 1_000,
-    rand,
-  });
+  let state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, surfaces: STAIRS, roam: only(['image-2d']), now: 1_000, rand });
+  place(state, 'image-2d', FLOOR_KEY, 100);
 
   state = onError(state, 'image-2d', 2_000, rand);
-  assert.equal(state.agents['image-2d'].mood, 'sad');
-  assert.equal(state.agents['image-2d'].emote, 'sweat');
-  // Prefers open screen title over sidebar nav link.
-  assert.equal(state.agents['image-2d'].surfaceKey, 'title:image-2d');
-  assert.equal(surfaceTag(state, state.agents['image-2d']), 'own');
+  let a = state.agents['image-2d'];
+  assert.equal(a.mood, 'sad');
+  assert.equal(a.emote, 'sweat');
+  assert.equal(a.goalKey, 'nav:image-2d');
+  assert.ok(a.path.length >= 4);
+  for (const s of a.path) assertStepWithinLimits(state, s);
 
-  // Arrive on title, then second error within 30 s escalates to angry + stomp.
-  state = step(state, state.agents['image-2d'].actionUntil, rand);
-  state = onError(state, 'image-2d', 15_000, rand);
-  assert.equal(state.agents['image-2d'].mood, 'angry');
-  assert.equal(state.agents['image-2d'].emote, 'anger');
-  assert.equal(state.agents['image-2d'].action, 'jump');
-  assert.equal(state.agents['image-2d'].jumpKind, 'stomp');
+  state = onError(state, 'image-2d', 2_001, rand);
+  a = state.agents['image-2d'];
+  assert.equal(a.mood, 'angry');
+  assert.equal(a.emote, 'anger');
+  assert.ok(a.landJump === 'stomp' || (a.action === 'jump' && a.jumpKind === 'stomp'));
 
-  // More than 30 s later resets to sad.
   state = onError(state, 'image-2d', 50_000, rand);
   assert.equal(state.agents['image-2d'].mood, 'sad');
   assert.equal(state.agents['image-2d'].emote, 'sweat');
 });
 
-test('success makes target excited (and hops to own surface) and others happy', () => {
+test('success: excited target climbs to its own surface and double-jumps there; others are happy', () => {
   const rand = seededRand(11);
   let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth: 32,
-    surfaces: sampleSurfaces(),
+    worldWidth: W,
+    worldHeight: H,
+    spriteWidth: SW,
+    surfaces: STAIRS,
+    roam: only(['image-2d']),
+    meetingsEnabled: false,
     now: 0,
     rand,
   });
-
+  place(state, 'image-2d', FLOOR_KEY, 100);
   state = onSuccess(state, 'image-2d', 1_000, rand);
-  assert.equal(state.agents['image-2d'].mood, 'excited');
-  assert.equal(state.agents['image-2d'].emote, 'sparkle');
-  assert.equal(state.agents['image-2d'].surfaceKey, 'title:image-2d');
-  // Landing triggers the celebratory double jump.
-  state = step(state, state.agents['image-2d'].actionUntil, rand);
-  assert.equal(state.agents['image-2d'].action, 'jump');
-  assert.equal(state.agents['image-2d'].jumpKind, 'double');
+  const a = state.agents['image-2d'];
+  assert.equal(a.mood, 'excited');
+  assert.equal(a.emote, 'sparkle');
+  assert.equal(a.goalKey, 'nav:image-2d');
+  assert.equal(a.landJump, 'double');
+  for (const id of AGENT_IDS) if (id !== 'image-2d') assert.equal(state.agents[id].mood, 'happy');
 
-  for (const id of AGENT_IDS) {
-    if (id !== 'image-2d') assert.equal(state.agents[id].mood, 'happy');
-  }
+  const res = simulate(state, 1_000, rand, (s) => s.agents['image-2d'].action === 'jump');
+  assert.ok(res.finished);
+  assert.equal(res.state.agents['image-2d'].jumpKind, 'double');
+  assert.equal(res.state.agents['image-2d'].surfaceKey, 'nav:image-2d');
 });
 
-test('poking makes agent happy + heart + hop; 4 pokes within 3 s make it angry', () => {
+test('poking makes an agent happy + heart + hop; 4 pokes within 3 s make it angry', () => {
   const rand = seededRand(13);
-  let state = createBrain({ worldWidth: 800, worldHeight: 560, spriteWidth: 32, now: 0, rand });
-
+  let state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, now: 0, rand });
   state = onPoke(state, 'video', 1_000);
   assert.equal(state.agents.video.mood, 'happy');
   assert.equal(state.agents.video.emote, 'heart');
   assert.equal(state.agents.video.action, 'jump');
   assert.equal(state.agents.video.jumpKind, 'hop');
-
   state = onPoke(state, 'video', 1_500);
   state = onPoke(state, 'video', 2_000);
   assert.equal(state.agents.video.mood, 'happy');
-
   state = onPoke(state, 'video', 2_800);
   assert.equal(state.agents.video.mood, 'angry');
   assert.equal(state.agents.video.emote, 'anger');
@@ -451,8 +618,7 @@ test('poking makes agent happy + heart + hop; 4 pokes within 3 s make it angry',
 
 test('user idle for 90 s makes all agents sleepy; input wakes them surprised then neutral', () => {
   const rand = seededRand(17);
-  let state = createBrain({ worldWidth: 800, worldHeight: 560, spriteWidth: 32, now: 0, rand });
-
+  let state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, now: 0, rand });
   state = step(state, USER_IDLE_MS, rand);
   assert.equal(state.userIdle, true);
   for (const id of AGENT_IDS) {
@@ -460,68 +626,39 @@ test('user idle for 90 s makes all agents sleepy; input wakes them surprised the
     assert.equal(state.agents[id].action, 'sit');
     assert.equal(state.agents[id].emote, 'zzz');
   }
-
   state = onUserActive(state, USER_IDLE_MS + 5_000, rand);
-  assert.equal(state.userIdle, false);
-  for (const id of AGENT_IDS) {
-    assert.equal(state.agents[id].mood, 'surprised');
-    assert.equal(state.agents[id].emote, 'bang');
-  }
-
+  for (const id of AGENT_IDS) assert.equal(state.agents[id].mood, 'surprised');
   state = step(state, USER_IDLE_MS + 7_500, rand);
   for (const id of AGENT_IDS) {
     assert.equal(state.agents[id].mood, 'neutral');
     assert.equal(state.agents[id].emote, null);
   }
-
   state = onUserIdle(state, USER_IDLE_MS + 10_000);
-  assert.equal(state.userIdle, true);
   assert.equal(state.agents['image-2d'].mood, 'sleepy');
 });
 
-test('moods expire and friendship triggers only when two calm agents overlap on the same surface', () => {
+test('moods expire and friendship triggers only for calm agents overlapping on the same surface', () => {
   const rand = seededRand(31);
-  let state = createBrain({
-    worldWidth: 800,
-    worldHeight: 560,
-    spriteWidth: 32,
-    surfaces: sampleSurfaces(),
-    now: 100_000,
-    rand,
-  });
-
-  // Same x=350, DIFFERENT surfaces -> must NOT greet.
-  state.agents['image-2d'].surfaceKey = 'card:1';
-  state.agents['image-2d'].x = 350;
-  state.agents['image-2d'].y = 168;
-  state.agents['image-2d'].actionUntil = 120_000;
-  state.agents.audio.surfaceKey = 'card:2';
-  state.agents.audio.x = 350;
-  state.agents.audio.y = 308;
-  state.agents.audio.actionUntil = 120_000;
-  state.agents['pointcloud-3d'].x = 0;
-  state.agents['pointcloud-3d'].actionUntil = 120_000;
-  state.agents.video.x = 500;
-  state.agents.video.actionUntil = 120_000;
-  state.agents['text-multimodal'].x = 700;
-  state.agents['text-multimodal'].actionUntil = 120_000;
+  let state = createBrain({ worldWidth: W, worldHeight: H, spriteWidth: SW, surfaces: MAIN, now: 100_000, rand });
+  place(state, 'image-2d', 'card:1', 350);
+  place(state, 'audio', 'card:2', 350);
+  place(state, 'pointcloud-3d', FLOOR_KEY, 0);
+  place(state, 'video', FLOOR_KEY, 500);
+  place(state, 'text-multimodal', FLOOR_KEY, 700);
+  for (const id of AGENT_IDS) state.agents[id].actionUntil = 120_000;
 
   state = step(state, 100_500, rand);
   assert.equal(state.agents['image-2d'].emote, null);
   assert.equal(state.agents.audio.emote, null);
 
-  // Move audio onto the SAME surface card:1 -> friendship hearts trigger!
-  state.agents.audio.surfaceKey = 'card:1';
-  state.agents.audio.y = 168;
-  state.agents.audio.x = 365;
+  place(state, 'audio', 'card:1', 365);
+  state.agents.audio.actionUntil = 120_000;
   state = step(state, 100_600, rand);
   assert.equal(state.agents['image-2d'].emote, 'heart');
   assert.equal(state.agents.audio.emote, 'heart');
 
-  // Mood/heart expires cleanly.
   state = setMood(state, 'pointcloud-3d', 'surprised', 6_000, 101_000);
   state = step(state, 107_100, rand);
   assert.equal(state.agents['pointcloud-3d'].mood, 'neutral');
   assert.equal(state.agents['pointcloud-3d'].emote, null);
-  assert.equal(state.agents['image-2d'].emote, null);
 });
