@@ -6830,24 +6830,23 @@ button.primary:where(:hover:not(:disabled)) {
   display: block;
 }
 
-/* Physical bottom floor beside the sidebar: direction: ltr makes inset-inline-start physical left in all locales. */
+/* Full-window 2-D physical overlay (sidebar included); direction: ltr makes inset-inline-start physical left. */
 .agent-layer {
   position: fixed;
-  inset-block-end: 0;
+  inset: 0;
   z-index: 500;
   direction: ltr;
-  block-size: calc(var(--sprite-size, 48px) + 44px);
   pointer-events: none;
-  overflow: visible;
+  overflow: clip;
   user-select: none;
 }
 
 .agent {
   position: absolute;
   inset-inline-start: 0;
-  inset-block-end: 2px;
-  inline-size: var(--sprite-size, 48px);
-  block-size: var(--sprite-size, 48px);
+  inset-block-start: 0;
+  inline-size: var(--sprite-size, 24px);
+  block-size: var(--sprite-size, 24px);
   pointer-events: none;
   will-change: transform, opacity;
 }
@@ -6963,6 +6962,10 @@ button.primary:where(:hover:not(:disabled)) {
     animation: agent-jump-stomp 700ms ease-in-out 1;
   }
 
+  .agent-hop-leap {
+    animation: agent-jump-leap var(--hop-dur, 500ms) ease-in-out 1;
+  }
+
   .agent-sit {
     transform: scale(1.08, 0.86);
   }
@@ -7074,7 +7077,7 @@ button.primary:where(:hover:not(:disabled)) {
     transform: translateY(0) scale(1, 1);
   }
   18% {
-    transform: translateY(calc(-0.45 * var(--sprite-size, 48px))) scale(0.96, 1.06);
+    transform: translateY(calc(-0.45 * var(--sprite-size, 32px))) scale(0.96, 1.06);
   }
   36% {
     transform: translateY(0) scale(1.2, 0.8);
@@ -7083,10 +7086,32 @@ button.primary:where(:hover:not(:disabled)) {
     transform: translateY(0) scale(1, 1);
   }
   68% {
-    transform: translateY(calc(-0.45 * var(--sprite-size, 48px))) scale(0.96, 1.06);
+    transform: translateY(calc(-0.45 * var(--sprite-size, 32px))) scale(0.96, 1.06);
   }
   86% {
     transform: translateY(0) scale(1.2, 0.8);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+/* Parabolic arc + takeoff/landing squash while hopping between 2-D text/floor surfaces. */
+@keyframes agent-jump-leap {
+  0% {
+    transform: translateY(0) scale(1.16, 0.84);
+  }
+  16% {
+    transform: translateY(calc(-0.35 * var(--sprite-size, 32px))) scale(0.92, 1.1);
+  }
+  50% {
+    transform: translateY(calc(-0.9 * var(--sprite-size, 32px))) scale(0.96, 1.05);
+  }
+  84% {
+    transform: translateY(calc(-0.15 * var(--sprite-size, 32px))) scale(0.94, 1.08);
+  }
+  94% {
+    transform: translateY(0) scale(1.18, 0.82);
   }
   100% {
     transform: translateY(0) scale(1, 1);

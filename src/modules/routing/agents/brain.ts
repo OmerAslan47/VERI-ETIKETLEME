@@ -1,27 +1,41 @@
-// Pure, DOM-free, timer-free behavior state machine for the five routing agent avatars.
-// All time (`now` in ms) and randomness (`rand` in [0, 1)) are explicit parameters.
+// Pure, DOM-free, timer-free 2-D behavior state machine for the five routing agent avatars.
+// Agents roam across text/UI surfaces ("perches") and the window floor; time (`now` ms) and `rand` are parameters.
 
 import { AGENT_IDS, type AgentId, type Emote, type Mood } from './sprites.ts';
+import { AWAY_KEY, FLOOR_KEY, makeFloorSurface, type Surface, type SurfaceKind } from './surfaces.ts';
 
-export type Action = 'idle' | 'walk' | 'run' | 'jump' | 'sit' | 'chase' | 'meeting';
-export type JumpKind = 'normal' | 'hop' | 'double' | 'stomp';
+export { AWAY_KEY, FLOOR_KEY, type Surface, type SurfaceKind };
+
+export type SurfaceTag = 'floor' | 'text' | 'own' | 'away';
+export type Action = 'idle' | 'walk' | 'run' | 'jump' | 'hop' | 'fall' | 'exit' | 'sit' | 'chase' | 'meeting';
+export type JumpKind = 'normal' | 'hop' | 'double' | 'stomp' | 'leap';
+export type MoveEasing = 'linear' | 'hop' | 'fall';
 
 export interface Move {
   fromX: number;
+  fromY: number;
   toX: number;
+  toY: number;
   startMs: number;
   durationMs: number;
+  easing: MoveEasing;
 }
 
 export interface AgentState {
   id: AgentId;
   x: number;
+  y: number;
+  surfaceKey: string;
+  surfaceRelX: number;
   move: Move | null;
   facing: 1 | -1;
   action: Action;
   actionUntil: number;
   jumpKind: JumpKind;
   jumpSeq: number;
+  landJump: JumpKind | null;
+  exitPhase: 'leaving' | 'away' | null;
+  awaySide: 'left' | 'right' | null;
   mood: Mood;
   moodUntil: number;
   emote: Emote | null;
@@ -50,8 +64,10 @@ export interface MeetingState {
 }
 
 export interface BrainState {
-  floorWidth: number;
+  worldWidth: number;
+  worldHeight: number;
   spriteWidth: number;
+  surfaces: Surface[];
   speed: number;
   meetingsEnabled: boolean;
   reactionsEnabled: boolean;
@@ -69,8 +85,10 @@ export interface BrainState {
 }
 
 export interface BrainOptions {
-  floorWidth: number;
+  worldWidth: number;
+  worldHeight: number;
   spriteWidth: number;
+  surfaces?: readonly Surface[];
   speed?: number;
   meetingsEnabled?: boolean;
   reactionsEnabled?: boolean;
@@ -85,6 +103,7 @@ export const BASE_WALK_SPEED = 32; // px/s
 export const RUN_MULTIPLIER = 1.6;
 export const SAD_SPEED_MULTIPLIER = 0.65;
 export const MEETING_GATHER_MULTIPLIER = 1.35;
+export const HOP_SPEED = 260; // px/s
 
 export const USER_IDLE_MS = 90_000;
 export const ERROR_ESCALATION_MS = 30_000;
@@ -92,6 +111,9 @@ export const POKE_WINDOW_MS = 3_000;
 export const POKE_ANGRY_COUNT = 4;
 export const FRIEND_COOLDOWN_MS = 60_000;
 export const FRIEND_HEART_MS = 2_000;
+
+export const EXIT_MIN_AWAY_MS = 3_000;
+export const EXIT_MAX_AWAY_MS = 8_000;
 
 export const MEETING_MIN_INTERVAL_MS = 240_000; // 4 min
 export const MEETING_MAX_INTERVAL_MS = 480_000; // 8 min
@@ -118,24 +140,8 @@ const MOOD_EMOTES: Record<Mood, Emote | null> = {
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 const range = (rand: () => number, min: number, max: number): number => min + rand() * (max - min);
 const pairKey = (a: AgentId, b: AgentId): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
-
-export function maxX(state: Pick<BrainState, 'floorWidth' | 'spriteWidth'>): number {
-  return Math.max(0, state.floorWidth - state.spriteWidth);
-}
-
-/** Linear x interpolation for an in-progress CSS transition move. */
-export function positionAt(move: Move, now: number): number {
-  if (move.durationMs <= 0 || now >= move.startMs + move.durationMs) return move.toX;
-  if (now <= move.startMs) return move.fromX;
-  const t = (now - move.startMs) / move.durationMs;
-  return move.fromX + (move.toX - move.fromX) * t;
-}
-
-/** Current clamped x of an agent at time `now`. */
-export function agentX(agent: AgentState, now: number, limit?: number): number {
-  const raw = agent.move ? positionAt(agent.move, now) : agent.x;
-  return limit === undefined ? raw : clamp(raw, 0, limit);
-}
+const pickOne = <T>(arr: readonly T[], rand: () => number): T =>
+  arr[Math.min(arr.length - 1, Math.floor(rand() * arr.length))];
 
 export function isAgentId(value: string): value is AgentId {
   return (AGENT_IDS as readonly string[]).includes(value);
@@ -144,6 +150,88 @@ export function isAgentId(value: string): value is AgentId {
 export function agentFromHash(hash: string): AgentId | null {
   const clean = hash.startsWith('#/') ? hash.slice(2) : hash.replace(/^#/, '');
   return isAgentId(clean) ? clean : null;
+}
+
+function normalizeSurfaces(
+  surfaces: readonly Surface[] | undefined,
+  worldWidth: number,
+  worldHeight: number,
+): Surface[] {
+  const floor = makeFloorSurface(worldWidth, worldHeight);
+  if (!surfaces || surfaces.length === 0) return [floor];
+  const out: Surface[] = [floor];
+  for (const s of surfaces) {
+    if (s.key === FLOOR_KEY || s.kind === 'floor') continue;
+    out.push({ ...s });
+  }
+  return out;
+}
+
+export function getFloor(state: Pick<BrainState, 'surfaces' | 'worldWidth' | 'worldHeight'>): Surface {
+  const found = state.surfaces.find((s) => s.key === FLOOR_KEY);
+  return found ?? makeFloorSurface(state.worldWidth, state.worldHeight);
+}
+
+export function findSurface(state: Pick<BrainState, 'surfaces'>, key: string): Surface | undefined {
+  return state.surfaces.find((s) => s.key === key);
+}
+
+export function surfaceMinX(s: Surface): number {
+  return s.x0;
+}
+
+export function surfaceMaxX(s: Surface, spriteWidth: number): number {
+  return Math.max(s.x0, s.x1 - spriteWidth);
+}
+
+export function surfaceTopY(s: Surface, spriteWidth: number): number {
+  return Math.max(0, s.y - spriteWidth);
+}
+
+export function relXOnSurface(s: Surface, x: number, spriteWidth: number): number {
+  const minX = surfaceMinX(s);
+  const maxX = surfaceMaxX(s, spriteWidth);
+  const span = maxX - minX;
+  return span > 0 ? clamp((x - minX) / span, 0, 1) : 0;
+}
+
+export function xFromRelOnSurface(s: Surface, rel: number, spriteWidth: number): number {
+  const minX = surfaceMinX(s);
+  const maxX = surfaceMaxX(s, spriteWidth);
+  return Math.round(minX + clamp(rel, 0, 1) * (maxX - minX));
+}
+
+export function maxFloorX(state: Pick<BrainState, 'worldWidth' | 'spriteWidth'>): number {
+  return Math.max(0, state.worldWidth - state.spriteWidth);
+}
+
+/** Linear (x, y) interpolation for an in-progress CSS transition move. */
+export function positionAt(move: Move, now: number): { x: number; y: number } {
+  if (move.durationMs <= 0 || now >= move.startMs + move.durationMs) {
+    return { x: move.toX, y: move.toY };
+  }
+  if (now <= move.startMs) {
+    return { x: move.fromX, y: move.fromY };
+  }
+  const t = (now - move.startMs) / move.durationMs;
+  return {
+    x: move.fromX + (move.toX - move.fromX) * t,
+    y: move.fromY + (move.toY - move.fromY) * t,
+  };
+}
+
+/** Current (x, y) of an agent at time `now`. */
+export function agentPos(agent: AgentState, now: number): { x: number; y: number } {
+  return agent.move ? positionAt(agent.move, now) : { x: agent.x, y: agent.y };
+}
+
+/** Semantic surface tag exposed in `data-surface`: 'floor' | 'text' | 'own' | 'away'. */
+export function surfaceTag(state: Pick<BrainState, 'surfaces'>, agent: AgentState): SurfaceTag {
+  if (agent.action === 'exit' || agent.surfaceKey === AWAY_KEY) return 'away';
+  if (agent.surfaceKey === FLOOR_KEY) return 'floor';
+  const s = findSurface(state, agent.surfaceKey);
+  if (!s || s.kind === 'floor') return 'floor';
+  return s.owner === agent.id ? 'own' : 'text';
 }
 
 function cloneState(state: BrainState): BrainState {
@@ -158,6 +246,7 @@ function cloneState(state: BrainState): BrainState {
   }
   return {
     ...state,
+    surfaces: state.surfaces.map((s) => ({ ...s })),
     meeting: state.meeting
       ? {
           ...state.meeting,
@@ -177,38 +266,81 @@ function walkSpeedPxPerSec(state: BrainState, agent: AgentState): number {
 }
 
 function reducedMotionPositions(
-  floorWidth: number,
+  worldWidth: number,
+  worldHeight: number,
   spriteWidth: number,
   rtl: boolean,
   roamMap: Record<AgentId, boolean>,
-): Record<AgentId, number> {
-  const limit = Math.max(0, floorWidth - spriteWidth);
+): { x: Record<AgentId, number>; y: number } {
+  const limit = Math.max(0, worldWidth - spriteWidth);
+  const y = Math.max(0, worldHeight - spriteWidth);
   const visible = AGENT_IDS.filter((id) => roamMap[id]);
   const n = visible.length;
   const gap = 6;
   const step = n <= 1 ? 0 : Math.min(spriteWidth + gap, Math.max(0, (limit - 16) / (n - 1)));
   const margin = Math.min(12, limit / 4);
-  const out = {} as Record<AgentId, number>;
-  for (const id of AGENT_IDS) out[id] = clamp(limit - margin, 0, limit);
+  const x = {} as Record<AgentId, number>;
+  for (const id of AGENT_IDS) x[id] = Math.round(clamp(limit - margin, 0, limit));
   visible.forEach((id, i) => {
     const pos = rtl ? margin + i * step : limit - margin - (n - 1 - i) * step;
-    out[id] = Math.round(clamp(pos, 0, limit));
+    x[id] = Math.round(clamp(pos, 0, limit));
   });
-  return out;
+  return { x, y };
 }
 
-function makeMove(fromX: number, toX: number, speedPxPerSec: number, now: number, limit: number): Move | null {
-  const start = clamp(fromX, 0, limit);
-  const dest = clamp(toX, 0, limit);
-  const dist = Math.abs(dest - start);
+function makeMove2D(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  speedPxPerSec: number,
+  now: number,
+  easing: MoveEasing,
+): Move | null {
+  const dist = Math.hypot(toX - fromX, toY - fromY);
   if (dist < 0.5 || speedPxPerSec <= 0) return null;
   const durationMs = Math.max(120, Math.round((dist / speedPxPerSec) * 1000));
-  return { fromX: start, toX: dest, startMs: now, durationMs };
+  return { fromX, fromY, toX, toY, startMs: now, durationMs, easing };
 }
 
-function stopAtCurrent(agent: AgentState, now: number, limit: number): void {
-  agent.x = agentX(agent, now, limit);
+function makeHopMove(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  speedSetting: number,
+  now: number,
+): Move | null {
+  const dist = Math.hypot(toX - fromX, toY - fromY);
+  if (dist < 0.5) return null;
+  const v = HOP_SPEED * Math.max(0.5, speedSetting);
+  const durationMs = clamp(Math.round((dist / v) * 1000), 320, 1_100);
+  return { fromX, fromY, toX, toY, startMs: now, durationMs, easing: 'hop' };
+}
+
+function makeFallMove(fromX: number, fromY: number, toX: number, toY: number, now: number): Move | null {
+  const dist = Math.hypot(toX - fromX, toY - fromY);
+  if (dist < 0.5) return null;
+  const dy = Math.abs(toY - fromY);
+  const durationMs = clamp(Math.round(Math.sqrt(Math.max(1, dy)) * 22), 180, 520);
+  return { fromX, fromY, toX, toY, startMs: now, durationMs, easing: 'fall' };
+}
+
+function offscreenX(side: 'left' | 'right', worldWidth: number, spriteWidth: number): number {
+  return side === 'left' ? -spriteWidth - 8 : worldWidth + 8;
+}
+
+function stopAtCurrent(state: BrainState, agent: AgentState, now: number): void {
+  const pos = agentPos(agent, now);
+  agent.x = pos.x;
+  agent.y = pos.y;
   agent.move = null;
+  const s = findSurface(state, agent.surfaceKey);
+  if (s) {
+    agent.x = clamp(agent.x, surfaceMinX(s), surfaceMaxX(s, state.spriteWidth));
+    agent.y = surfaceTopY(s, state.spriteWidth);
+    agent.surfaceRelX = relXOnSurface(s, agent.x, state.spriteWidth);
+  }
 }
 
 function scheduleNextMeeting(now: number, rand: () => number): number {
@@ -222,13 +354,13 @@ function nextBlinkTime(now: number, rand: () => number): number {
 function pickRandomRoaming(state: BrainState, rand: () => number): AgentId {
   const roaming = AGENT_IDS.filter((id) => state.agents[id].roam);
   const pool = roaming.length > 0 ? roaming : AGENT_IDS;
-  const idx = Math.min(pool.length - 1, Math.floor(rand() * pool.length));
-  return pool[idx];
+  return pickOne(pool, rand);
 }
 
-function isCalmForGreeting(agent: AgentState): boolean {
+function isGroundedCalm(agent: AgentState): boolean {
   return (
     agent.roam &&
+    agent.surfaceKey !== AWAY_KEY &&
     (agent.mood === 'neutral' || agent.mood === 'happy') &&
     (agent.action === 'idle' || agent.action === 'walk' || agent.action === 'run')
   );
@@ -237,16 +369,56 @@ function isCalmForGreeting(agent: AgentState): boolean {
 function isCalmForChase(agent: AgentState): boolean {
   return (
     agent.roam &&
+    agent.surfaceKey !== AWAY_KEY &&
     (agent.mood === 'neutral' || agent.mood === 'happy') &&
     (agent.action === 'idle' || agent.action === 'walk')
   );
 }
 
-/** Create the initial world state for all five routing agents. */
+/** Find an agent's preferred own surface (preferring the active screen title over sidebar nav link). */
+export function findOwnSurface(state: Pick<BrainState, 'surfaces'>, id: AgentId): Surface | null {
+  const owned = state.surfaces.filter((s) => s.kind === 'text' && s.owner === id);
+  if (owned.length === 0) return null;
+  const title = owned.find((s) => !s.key.startsWith('nav:'));
+  return title ?? owned[0];
+}
+
+/**
+ * Choose a destination category when planning:
+ * own surfaces ~30%, other text surfaces ~40%, floor ~20%, exit ~10% (no exit during a meeting or mood reaction).
+ */
+export function chooseTarget(
+  state: BrainState,
+  agent: AgentState,
+  rand: () => number,
+): { kind: 'surface'; surface: Surface } | { kind: 'exit' } {
+  const floor = getFloor(state);
+  const own = state.surfaces.filter((s) => s.kind === 'text' && s.owner === agent.id);
+  const otherText = state.surfaces.filter((s) => s.kind === 'text' && s.owner !== agent.id);
+  const canExit = !state.meeting && agent.mood === 'neutral';
+
+  const wOwn = own.length > 0 ? 30 : 0;
+  const wText = otherText.length > 0 ? 40 : 0;
+  const wFloor = 20;
+  const wExit = canExit ? 10 : 0;
+  const total = wOwn + wText + wFloor + wExit;
+  const roll = rand() * total;
+
+  if (roll < wOwn) return { kind: 'surface', surface: pickOne(own, rand) };
+  if (roll < wOwn + wText) return { kind: 'surface', surface: pickOne(otherText, rand) };
+  if (roll < wOwn + wText + wFloor) return { kind: 'surface', surface: floor };
+  return { kind: 'exit' };
+}
+
+/** Create the initial 2-D world state for all five routing agents. */
 export function createBrain(opts: BrainOptions): BrainState {
-  const floorWidth = Math.max(0, opts.floorWidth);
-  const spriteWidth = Math.max(1, opts.spriteWidth);
-  const limit = Math.max(0, floorWidth - spriteWidth);
+  const worldWidth = Math.max(0, Math.round(opts.worldWidth));
+  const worldHeight = Math.max(0, Math.round(opts.worldHeight));
+  const spriteWidth = Math.max(1, Math.round(opts.spriteWidth));
+  const surfaces = normalizeSurfaces(opts.surfaces, worldWidth, worldHeight);
+  const floor = surfaces[0];
+  const floorMax = surfaceMaxX(floor, spriteWidth);
+  const floorY = surfaceTopY(floor, spriteWidth);
   const reducedMotion = Boolean(opts.reducedMotion);
   const rtl = Boolean(opts.rtl);
 
@@ -255,23 +427,30 @@ export function createBrain(opts: BrainOptions): BrainState {
     roamMap[id] = opts.roam?.[id] ?? true;
   }
 
-  const staticPos = reducedMotion ? reducedMotionPositions(floorWidth, spriteWidth, rtl, roamMap) : null;
+  const staticPos = reducedMotion ? reducedMotionPositions(worldWidth, worldHeight, spriteWidth, rtl, roamMap) : null;
   const agents = {} as Record<AgentId, AgentState>;
 
   AGENT_IDS.forEach((id, i) => {
-    const spreadX = limit > 0 ? Math.round(((i + 0.5) / AGENT_IDS.length) * limit) : 0;
-    const x = staticPos ? staticPos[id] : clamp(spreadX, 0, limit);
-    // Stagger first decisions so agents come alive promptly after mount (and allow CSS transitions to attach).
-    const initialHold = reducedMotion ? Infinity : Math.round(250 + i * 550 + opts.rand() * 450);
+    const spreadX = floorMax > 0 ? Math.round(((i + 0.5) / AGENT_IDS.length) * floorMax) : 0;
+    const x = staticPos ? staticPos.x[id] : clamp(spreadX, 0, floorMax);
+    const y = staticPos ? staticPos.y : floorY;
+    const initialHold = reducedMotion ? Infinity : Math.round(250 + i * 500 + opts.rand() * 450);
+
     agents[id] = {
       id,
       x,
+      y,
+      surfaceKey: FLOOR_KEY,
+      surfaceRelX: relXOnSurface(floor, x, spriteWidth),
       move: null,
       facing: i % 2 === 0 ? 1 : -1,
       action: 'idle',
       actionUntil: opts.now + initialHold,
       jumpKind: 'normal',
       jumpSeq: 0,
+      landJump: null,
+      exitPhase: null,
+      awaySide: null,
       mood: 'neutral',
       moodUntil: opts.now,
       emote: null,
@@ -289,8 +468,10 @@ export function createBrain(opts: BrainOptions): BrainState {
   });
 
   return {
-    floorWidth,
+    worldWidth,
+    worldHeight,
     spriteWidth,
+    surfaces,
     speed: opts.speed ?? 1,
     meetingsEnabled: opts.meetingsEnabled ?? true,
     reactionsEnabled: opts.reactionsEnabled ?? true,
@@ -308,50 +489,227 @@ export function createBrain(opts: BrainOptions): BrainState {
   };
 }
 
-function startJump(agent: AgentState, kind: JumpKind, now: number, limit: number): void {
-  stopAtCurrent(agent, now, limit);
+function startJump(state: BrainState, agent: AgentState, kind: JumpKind, now: number): void {
+  stopAtCurrent(state, agent, now);
   agent.action = 'jump';
   agent.jumpKind = kind;
   agent.jumpSeq += 1;
+  agent.landJump = null;
+  agent.exitPhase = null;
+  agent.awaySide = null;
   agent.chasePartner = null;
   agent.chaseRole = null;
   const dur = kind === 'double' ? 1050 : kind === 'stomp' ? 700 : kind === 'hop' ? 480 : 760;
   agent.actionUntil = now + dur;
 }
 
+function startHopToSurface(
+  state: BrainState,
+  agent: AgentState,
+  target: Surface,
+  now: number,
+  rand: () => number,
+  landJump: JumpKind | null = null,
+): void {
+  const cur = agentPos(agent, now);
+  const minX = surfaceMinX(target);
+  const maxX = surfaceMaxX(target, state.spriteWidth);
+  const toX = Math.round(range(rand, minX, maxX));
+  const toY = surfaceTopY(target, state.spriteWidth);
+
+  const mv = makeHopMove(cur.x, cur.y, toX, toY, state.speed, now);
+  agent.x = cur.x;
+  agent.y = cur.y;
+  agent.surfaceKey = target.key;
+  agent.surfaceRelX = relXOnSurface(target, toX, state.spriteWidth);
+  agent.exitPhase = null;
+  agent.awaySide = null;
+  agent.chasePartner = null;
+  agent.chaseRole = null;
+
+  if (!mv) {
+    agent.x = toX;
+    agent.y = toY;
+    agent.move = null;
+    if (landJump) {
+      startJump(state, agent, landJump, now);
+    } else {
+      agent.action = 'idle';
+      agent.actionUntil = now + Math.round(range(rand, 1_500, 3_000));
+    }
+    return;
+  }
+
+  agent.move = mv;
+  agent.facing = toX < cur.x ? -1 : 1;
+  agent.action = 'hop';
+  agent.jumpKind = 'leap';
+  agent.jumpSeq += 1;
+  agent.landJump = landJump;
+  agent.actionUntil = now + mv.durationMs;
+}
+
+function startFallToFloor(state: BrainState, agent: AgentState, now: number): void {
+  const floor = getFloor(state);
+  const cur = agentPos(agent, now);
+  const toX = Math.round(clamp(cur.x, surfaceMinX(floor), surfaceMaxX(floor, state.spriteWidth)));
+  const toY = surfaceTopY(floor, state.spriteWidth);
+
+  const mv = makeFallMove(cur.x, cur.y, toX, toY, now);
+  agent.x = cur.x;
+  agent.y = cur.y;
+  agent.surfaceKey = FLOOR_KEY;
+  agent.surfaceRelX = relXOnSurface(floor, toX, state.spriteWidth);
+  agent.exitPhase = null;
+  agent.awaySide = null;
+  agent.landJump = null;
+  agent.chasePartner = null;
+  agent.chaseRole = null;
+
+  if (!mv) {
+    agent.x = toX;
+    agent.y = toY;
+    agent.move = null;
+    agent.action = 'idle';
+    agent.actionUntil = now + 400;
+    return;
+  }
+
+  agent.move = mv;
+  agent.action = 'fall';
+  agent.actionUntil = now + mv.durationMs;
+}
+
+function startExit(state: BrainState, agent: AgentState, now: number, rand: () => number): void {
+  const cur = agentPos(agent, now);
+  let side: 'left' | 'right';
+  if (cur.x < state.worldWidth * 0.35) side = 'left';
+  else if (cur.x > state.worldWidth * 0.65) side = 'right';
+  else side = rand() < 0.5 ? 'left' : 'right';
+
+  const offX = offscreenX(side, state.worldWidth, state.spriteWidth);
+  const speed = walkSpeedPxPerSec(state, agent) * RUN_MULTIPLIER * 1.15;
+  const mv = makeMove2D(cur.x, cur.y, offX, cur.y, speed, now, 'linear');
+
+  agent.x = cur.x;
+  agent.y = cur.y;
+  agent.surfaceKey = AWAY_KEY;
+  agent.surfaceRelX = 0;
+  agent.action = 'exit';
+  agent.exitPhase = 'leaving';
+  agent.awaySide = side;
+  agent.facing = side === 'left' ? -1 : 1;
+  agent.landJump = null;
+  agent.chasePartner = null;
+  agent.chaseRole = null;
+  agent.bubble = false;
+
+  if (!mv) {
+    enterAwayPhase(state, agent, now, rand);
+    return;
+  }
+
+  agent.move = mv;
+  agent.actionUntil = now + mv.durationMs;
+}
+
+function enterAwayPhase(state: BrainState, agent: AgentState, now: number, rand: () => number): void {
+  const floor = getFloor(state);
+  const enterSide: 'left' | 'right' = rand() < 0.5 ? 'left' : 'right';
+  agent.x = offscreenX(enterSide, state.worldWidth, state.spriteWidth);
+  agent.y = surfaceTopY(floor, state.spriteWidth);
+  agent.move = null;
+  agent.surfaceKey = AWAY_KEY;
+  agent.action = 'exit';
+  agent.exitPhase = 'away';
+  agent.awaySide = enterSide;
+  agent.facing = enterSide === 'left' ? 1 : -1;
+  agent.actionUntil = now + Math.round(range(rand, EXIT_MIN_AWAY_MS, EXIT_MAX_AWAY_MS));
+}
+
+function reenterFromAway(state: BrainState, agent: AgentState, now: number, rand: () => number): void {
+  const side: 'left' | 'right' = agent.awaySide ?? (rand() < 0.5 ? 'left' : 'right');
+  const floor = getFloor(state);
+  const startX = offscreenX(side, state.worldWidth, state.spriteWidth);
+
+  // Pick floor or a visible surface (own/text/floor without re-exiting).
+  const own = state.surfaces.filter((s) => s.kind === 'text' && s.owner === agent.id);
+  const otherText = state.surfaces.filter((s) => s.kind === 'text' && s.owner !== agent.id);
+  const roll = rand();
+  let target: Surface;
+  if (roll < 0.35 && own.length > 0) target = pickOne(own, rand);
+  else if (roll < 0.7 && otherText.length > 0) target = pickOne(otherText, rand);
+  else target = floor;
+
+  agent.exitPhase = null;
+  agent.awaySide = null;
+
+  if (target.kind === 'floor') {
+    const minX = surfaceMinX(floor);
+    const maxX = surfaceMaxX(floor, state.spriteWidth);
+    const inset = Math.min(200, Math.max(40, (maxX - minX) * 0.35));
+    const toX =
+      side === 'left'
+        ? Math.round(clamp(range(rand, minX + 16, minX + inset), minX, maxX))
+        : Math.round(clamp(range(rand, maxX - inset, maxX - 16), minX, maxX));
+    const floorY = surfaceTopY(floor, state.spriteWidth);
+    const speed = walkSpeedPxPerSec(state, agent) * 1.15;
+    const mv = makeMove2D(startX, floorY, toX, floorY, speed, now, 'linear');
+
+    agent.x = startX;
+    agent.y = floorY;
+    agent.surfaceKey = FLOOR_KEY;
+    agent.surfaceRelX = relXOnSurface(floor, toX, state.spriteWidth);
+    agent.facing = side === 'left' ? 1 : -1;
+    agent.action = 'walk';
+    agent.move = mv;
+    agent.actionUntil = now + (mv?.durationMs ?? 400);
+  } else {
+    agent.x = startX;
+    agent.y = surfaceTopY(floor, state.spriteWidth);
+    startHopToSurface(state, agent, target, now, rand);
+  }
+}
+
 function startChasePair(
   state: BrainState,
   runner: AgentState,
   chaser: AgentState,
+  surface: Surface,
   now: number,
   rand: () => number,
 ): void {
-  const limit = maxX(state);
-  const curR = agentX(runner, now, limit);
-  const curC = agentX(chaser, now, limit);
+  const minX = surfaceMinX(surface);
+  const maxX = surfaceMaxX(surface, state.spriteWidth);
+  const y = surfaceTopY(surface, state.spriteWidth);
+  const curR = clamp(agentPos(runner, now).x, minX, maxX);
+  const curC = clamp(agentPos(chaser, now).x, minX, maxX);
 
-  // Runner flees toward whichever side has more open floor.
-  const spaceRight = limit - curR;
-  const spaceLeft = curR;
+  const spaceRight = maxX - curR;
+  const spaceLeft = curR - minX;
   const dir: 1 | -1 = spaceRight >= spaceLeft ? 1 : -1;
   const runSpeed = walkSpeedPxPerSec(state, runner) * RUN_MULTIPLIER;
   const chaseSpeed = walkSpeedPxPerSec(state, chaser) * RUN_MULTIPLIER;
-  const targetDist = range(rand, 120, 260);
-  const runTo = clamp(curR + dir * targetDist, 0, limit);
-  const chaseTo = clamp(runTo - dir * Math.min(state.spriteWidth * 1.05, Math.abs(runTo - curC)), 0, limit);
+  const targetDist = range(rand, 100, 240);
+  const runTo = Math.round(clamp(curR + dir * targetDist, minX, maxX));
+  const chaseTo = Math.round(
+    clamp(runTo - dir * Math.min(state.spriteWidth * 1.05, Math.abs(runTo - curC)), minX, maxX),
+  );
 
-  const rMove = makeMove(curR, runTo, runSpeed, now, limit);
-  const cMove = makeMove(curC, chaseTo, chaseSpeed, now, limit);
+  const rMove = makeMove2D(curR, y, runTo, y, runSpeed, now, 'linear');
+  const cMove = makeMove2D(curC, y, chaseTo, y, chaseSpeed, now, 'linear');
   if (!rMove && !cMove) {
     runner.action = 'idle';
-    runner.actionUntil = now + 2000;
+    runner.actionUntil = now + 2_000;
     return;
   }
 
-  const endAt = now + Math.max(rMove?.durationMs ?? 0, cMove?.durationMs ?? 0, 1200);
+  const endAt = now + Math.max(rMove?.durationMs ?? 0, cMove?.durationMs ?? 0, 1_000);
 
   runner.x = curR;
+  runner.y = y;
   runner.move = rMove;
+  runner.surfaceRelX = relXOnSurface(surface, runTo, state.spriteWidth);
   runner.facing = runTo < curR ? -1 : 1;
   runner.action = 'chase';
   runner.actionUntil = endAt;
@@ -360,7 +718,9 @@ function startChasePair(
   runner.bubble = false;
 
   chaser.x = curC;
+  chaser.y = y;
   chaser.move = cMove;
+  chaser.surfaceRelX = relXOnSurface(surface, chaseTo, state.spriteWidth);
   chaser.facing = chaseTo < curC ? -1 : 1;
   chaser.action = 'chase';
   chaser.actionUntil = endAt;
@@ -369,12 +729,88 @@ function startChasePair(
   chaser.bubble = false;
 }
 
-function pickNextAction(state: BrainState, agent: AgentState, now: number, rand: () => number, biasWalk = false): void {
-  const limit = maxX(state);
-  stopAtCurrent(agent, now, limit);
+function walkOrRunOnSurface(
+  state: BrainState,
+  agent: AgentState,
+  surface: Surface,
+  isRun: boolean,
+  now: number,
+  rand: () => number,
+): boolean {
+  const minX = surfaceMinX(surface);
+  const maxX = surfaceMaxX(surface, state.spriteWidth);
+  const y = surfaceTopY(surface, state.spriteWidth);
+  const span = maxX - minX;
+  if (span < 8) return false;
+
+  const curX = clamp(agent.x, minX, maxX);
+  const durSec = isRun ? range(rand, 2.0, 4.0) : range(rand, 3.0, 6.0);
+  const speed = walkSpeedPxPerSec(state, agent) * (isRun ? RUN_MULTIPLIER : 1);
+
+  let dir: 1 | -1;
+  if (curX <= minX + state.spriteWidth * 0.4) dir = 1;
+  else if (curX >= maxX - state.spriteWidth * 0.4) dir = -1;
+  else dir = rand() < 0.5 ? 1 : -1;
+
+  const toX = Math.round(clamp(curX + dir * speed * durSec, minX, maxX));
+  const mv = makeMove2D(curX, y, toX, y, speed, now, 'linear');
+  if (!mv) return false;
+
+  agent.x = curX;
+  agent.y = y;
+  agent.surfaceKey = surface.key;
+  agent.surfaceRelX = relXOnSurface(surface, toX, state.spriteWidth);
+  agent.action = isRun ? 'run' : 'walk';
+  agent.facing = dir;
+  agent.move = mv;
+  agent.actionUntil = now + mv.durationMs;
+
+  // Friend chase on the same surface when starting a run.
+  if (isRun) {
+    const friendId = state.friends[agent.id];
+    if (friendId && rand() < 0.6) {
+      const friend = state.agents[friendId];
+      if (friend && friend.surfaceKey === surface.key && isCalmForChase(friend)) {
+        const curF = clamp(agentPos(friend, now).x, minX, maxX);
+        const chaseTo = Math.round(clamp(toX - dir * state.spriteWidth, minX, maxX));
+        const fSpeed = walkSpeedPxPerSec(state, friend) * RUN_MULTIPLIER;
+        const fMove = makeMove2D(curF, y, chaseTo, y, fSpeed, now, 'linear');
+        if (fMove) {
+          const endAt = now + Math.max(mv.durationMs, fMove.durationMs);
+          agent.action = 'chase';
+          agent.actionUntil = endAt;
+          agent.chasePartner = friend.id;
+          agent.chaseRole = 'runner';
+
+          friend.x = curF;
+          friend.y = y;
+          friend.move = fMove;
+          friend.surfaceRelX = relXOnSurface(surface, chaseTo, state.spriteWidth);
+          friend.facing = chaseTo < curF ? -1 : 1;
+          friend.action = 'chase';
+          friend.actionUntil = endAt;
+          friend.chasePartner = agent.id;
+          friend.chaseRole = 'chaser';
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function pickNextAction(
+  state: BrainState,
+  agent: AgentState,
+  now: number,
+  rand: () => number,
+  justLanded = false,
+): void {
+  stopAtCurrent(state, agent, now);
   agent.chasePartner = null;
   agent.chaseRole = null;
   agent.bubble = false;
+  agent.exitPhase = null;
+  agent.awaySide = null;
 
   if (state.reducedMotion || !agent.roam) {
     agent.action = 'idle';
@@ -382,100 +818,54 @@ function pickNextAction(state: BrainState, agent: AgentState, now: number, rand:
     return;
   }
 
-  // Weighted random choice: idle 28, walk 34, run 14, jump 10, sit 8, chase 6 (or biased toward walk after meeting).
-  const roll = rand() * 100;
-  let choice: 'idle' | 'walk' | 'run' | 'jump' | 'sit' | 'chase';
-  if (biasWalk) {
-    choice = roll < 75 ? 'walk' : roll < 90 ? 'run' : 'idle';
-  } else if (roll < 28) {
-    choice = 'idle';
-  } else if (roll < 62) {
-    choice = 'walk';
-  } else if (roll < 76) {
-    choice = 'run';
-  } else if (roll < 86) {
-    choice = 'jump';
-  } else if (roll < 94) {
-    choice = 'sit';
-  } else {
-    choice = 'chase';
-  }
-
-  if (choice === 'chase') {
-    const candidates = AGENT_IDS.map((id) => state.agents[id]).filter(
-      (other) => other.id !== agent.id && isCalmForChase(other),
-    );
-    if (candidates.length > 0 && limit > state.spriteWidth * 1.5) {
-      const partner = candidates[Math.min(candidates.length - 1, Math.floor(rand() * candidates.length))];
-      startChasePair(state, agent, partner, now, rand);
-      return;
-    }
-    choice = 'walk';
-  }
-
-  if (choice === 'walk' || choice === 'run') {
-    if (limit < 8) {
-      choice = 'idle';
-    } else {
-      const isRun = choice === 'run';
-      const durSec = isRun ? range(rand, 2.2, 4.2) : range(rand, 3.8, 6.5);
-      const speed = walkSpeedPxPerSec(state, agent) * (isRun ? RUN_MULTIPLIER : 1);
-      // Prefer moving away from edges so agents don't hug the wall.
-      let dir: 1 | -1;
-      if (agent.x <= state.spriteWidth * 0.5) dir = 1;
-      else if (agent.x >= limit - state.spriteWidth * 0.5) dir = -1;
-      else dir = rand() < 0.5 ? 1 : -1;
-
-      const toX = clamp(agent.x + dir * speed * durSec, 0, limit);
-      const mv = makeMove(agent.x, toX, speed, now, limit);
-      if (!mv) {
-        choice = 'idle';
-      } else {
-        agent.action = isRun ? 'run' : 'walk';
-        agent.facing = dir;
-        agent.move = mv;
-        agent.actionUntil = now + mv.durationMs;
-
-        // If this agent starts running and has a calm friend, the friend may chase it (vscode-pets style).
-        if (isRun) {
-          const friendId = state.friends[agent.id];
-          if (friendId && rand() < 0.6) {
-            const friend = state.agents[friendId];
-            if (friend && isCalmForChase(friend)) {
-              const curF = agentX(friend, now, limit);
-              const chaseTo = clamp(toX - dir * state.spriteWidth, 0, limit);
-              const fSpeed = walkSpeedPxPerSec(state, friend) * RUN_MULTIPLIER;
-              const fMove = makeMove(curF, chaseTo, fSpeed, now, limit);
-              if (fMove) {
-                const endAt = now + Math.max(mv.durationMs, fMove.durationMs);
-                agent.action = 'chase';
-                agent.actionUntil = endAt;
-                agent.chasePartner = friend.id;
-                agent.chaseRole = 'runner';
-
-                friend.x = curF;
-                friend.move = fMove;
-                friend.facing = chaseTo < curF ? -1 : 1;
-                friend.action = 'chase';
-                friend.actionUntil = endAt;
-                friend.chasePartner = agent.id;
-                friend.chaseRole = 'chaser';
-              }
-            }
-          }
-        }
-        return;
-      }
-    }
-  }
-
-  if (choice === 'jump') {
-    startJump(agent, 'normal', now, limit);
+  // If the current surface is somehow missing, fall back to floor.
+  const curSurface = findSurface(state, agent.surfaceKey);
+  if (!curSurface) {
+    startFallToFloor(state, agent, now);
     return;
   }
 
-  if (choice === 'sit') {
-    const dur = Math.round(range(rand, 4_500, 7_000));
+  // Just landed from a hop or fall: stroll on the new perch briefly so agents actively walk on top of text.
+  if (justLanded) {
+    const r = rand();
+    if (r < 0.65 && walkOrRunOnSurface(state, agent, curSurface, false, now, rand)) return;
+    if (r < 0.85) {
+      agent.action = 'idle';
+      if (rand() < 0.5) agent.facing = agent.facing === 1 ? -1 : 1;
+      agent.actionUntil = now + Math.round(range(rand, 2_000, 4_000));
+      return;
+    }
+    startJump(state, agent, 'normal', now);
+    return;
+  }
+
+  // Decide between local on-surface behavior (~38%) and planning a new destination target (~62%).
+  const modeRoll = rand() * 100;
+  if (modeRoll < 62) {
+    const target = chooseTarget(state, agent, rand);
+    if (target.kind === 'exit') {
+      startExit(state, agent, now, rand);
+      return;
+    }
+    if (target.surface.key !== curSurface.key) {
+      startHopToSurface(state, agent, target.surface, now, rand);
+      return;
+    }
+    // Chose the same surface: walk or run along it.
+    if (walkOrRunOnSurface(state, agent, curSurface, rand() < 0.3, now, rand)) return;
+  }
+
+  // Local on-surface action: walk, run, idle, jump, sit, or same-surface chase.
+  const localRoll = rand() * 100;
+  if (localRoll < 32) {
+    if (walkOrRunOnSurface(state, agent, curSurface, false, now, rand)) return;
+  } else if (localRoll < 46) {
+    if (walkOrRunOnSurface(state, agent, curSurface, true, now, rand)) return;
+  } else if (localRoll < 56) {
+    startJump(state, agent, 'normal', now);
+    return;
+  } else if (localRoll < 64) {
+    const dur = Math.round(range(rand, 4_000, 6_500));
     agent.action = 'sit';
     agent.actionUntil = now + dur;
     if (agent.mood === 'neutral') {
@@ -485,20 +875,27 @@ function pickNextAction(state: BrainState, agent: AgentState, now: number, rand:
       agent.emoteUntil = now + dur;
     }
     return;
+  } else if (localRoll < 72 && curSurface.x1 - curSurface.x0 > state.spriteWidth * 2.5) {
+    const candidates = AGENT_IDS.map((id) => state.agents[id]).filter(
+      (other) => other.id !== agent.id && other.surfaceKey === curSurface.key && isCalmForChase(other),
+    );
+    if (candidates.length > 0) {
+      startChasePair(state, agent, pickOne(candidates, rand), curSurface, now, rand);
+      return;
+    }
   }
 
-  // Idle: stand and look around (occasionally flip facing).
+  // Default: idle, stand and look around.
   agent.action = 'idle';
   if (rand() < 0.5) agent.facing = agent.facing === 1 ? -1 : 1;
-  agent.actionUntil = now + Math.round(range(rand, 3_800, 5_800));
+  agent.actionUntil = now + Math.round(range(rand, 3_000, 5_200));
 }
 
 function finishChase(state: BrainState, agent: AgentState, now: number, rand: () => number): void {
-  const limit = maxX(state);
   const partner = agent.chasePartner ? state.agents[agent.chasePartner] : null;
-  stopAtCurrent(agent, now, limit);
+  stopAtCurrent(state, agent, now);
   agent.action = 'idle';
-  agent.actionUntil = now + Math.round(range(rand, 2_500, 4_000));
+  agent.actionUntil = now + Math.round(range(rand, 2_200, 3_800));
   agent.mood = 'happy';
   agent.moodUntil = now + 5_000;
   agent.emote = 'sparkle';
@@ -507,9 +904,9 @@ function finishChase(state: BrainState, agent: AgentState, now: number, rand: ()
   agent.chaseRole = null;
 
   if (partner && partner.chasePartner === agent.id) {
-    stopAtCurrent(partner, now, limit);
+    stopAtCurrent(state, partner, now);
     partner.action = 'idle';
-    partner.actionUntil = now + Math.round(range(rand, 2_500, 4_000));
+    partner.actionUntil = now + Math.round(range(rand, 2_200, 3_800));
     partner.mood = 'happy';
     partner.moodUntil = now + 5_000;
     partner.emote = 'sparkle';
@@ -523,32 +920,33 @@ function finishChase(state: BrainState, agent: AgentState, now: number, rand: ()
 
 function checkFriendships(state: BrainState, now: number): void {
   if (state.reducedMotion || state.meeting || state.userIdle) return;
-  const limit = maxX(state);
-  const calm = AGENT_IDS.map((id) => state.agents[id]).filter(isCalmForGreeting);
+  const calm = AGENT_IDS.map((id) => state.agents[id]).filter(isGroundedCalm);
   const greeted = new Set<AgentId>();
 
   for (let i = 0; i < calm.length; i++) {
     const a = calm[i];
     if (greeted.has(a.id)) continue;
-    const xA = agentX(a, now, limit);
+    const posA = agentPos(a, now);
 
     for (let j = i + 1; j < calm.length; j++) {
       const b = calm[j];
       if (greeted.has(b.id)) continue;
+      if (a.surfaceKey !== b.surfaceKey) continue;
+
       const key = pairKey(a.id, b.id);
       const last = state.friendCooldowns[key] ?? -Infinity;
       if (now - last < FRIEND_COOLDOWN_MS) continue;
 
-      const xB = agentX(b, now, limit);
-      if (Math.abs(xA - xB) < state.spriteWidth) {
+      const posB = agentPos(b, now);
+      if (Math.abs(posA.x - posB.x) < state.spriteWidth) {
         state.friendCooldowns[key] = now;
         state.friends[a.id] = b.id;
         state.friends[b.id] = a.id;
 
-        stopAtCurrent(a, now, limit);
-        stopAtCurrent(b, now, limit);
-        a.facing = xB >= xA ? 1 : -1;
-        b.facing = xA >= xB ? 1 : -1;
+        stopAtCurrent(state, a, now);
+        stopAtCurrent(state, b, now);
+        a.facing = posB.x >= posA.x ? 1 : -1;
+        b.facing = posA.x >= posB.x ? 1 : -1;
         a.action = 'idle';
         b.action = 'idle';
         a.actionUntil = now + FRIEND_HEART_MS;
@@ -577,7 +975,7 @@ function assignMeetingSpeaker(state: BrainState, now: number, rand: () => number
   if (!m || m.participants.length === 0) return;
 
   const speakerId = m.participants[m.speakerIndex % m.participants.length];
-  const emote = MEETING_EMOTES[Math.min(MEETING_EMOTES.length - 1, Math.floor(rand() * MEETING_EMOTES.length))];
+  const emote = pickOne(MEETING_EMOTES, rand);
   const turnEnd = Math.min(now + MEETING_TURN_MS, m.endAt);
 
   for (const id of m.participants) {
@@ -596,7 +994,7 @@ function assignMeetingSpeaker(state: BrainState, now: number, rand: () => number
   m.nextTurnAt = turnEnd;
 }
 
-/** Gather all roaming agents to a meeting point, talk with emote bubbles for 10–15 s, then disperse. */
+/** Gather all roaming agents onto the floor at the bottom, talk with emote bubbles for 10–15 s, then disperse. */
 export function startMeeting(state: BrainState, now: number, rand: () => number): BrainState {
   const next = cloneState(state);
   const participants = AGENT_IDS.filter((id) => next.agents[id].roam);
@@ -604,7 +1002,6 @@ export function startMeeting(state: BrainState, now: number, rand: () => number)
 
   next.userIdle = false;
 
-  // Under reduced motion, never move x; only show meeting speech bubbles in place.
   if (next.reducedMotion) {
     const talkDur = Math.round(range(rand, MEETING_MIN_TALK_MS, MEETING_MAX_TALK_MS));
     const slots: Partial<Record<AgentId, number>> = {};
@@ -630,9 +1027,11 @@ export function startMeeting(state: BrainState, now: number, rand: () => number)
     return next;
   }
 
-  const limit = maxX(next);
-  // Sort by current x so agents take adjacent slots without tangling.
-  const ordered = [...participants].sort((a, b) => agentX(next.agents[a], now, limit) - agentX(next.agents[b], now, limit));
+  const floor = getFloor(next);
+  const limit = surfaceMaxX(floor, next.spriteWidth);
+  const floorY = surfaceTopY(floor, next.spriteWidth);
+
+  const ordered = [...participants].sort((a, b) => agentPos(next.agents[a], now).x - agentPos(next.agents[b], now).x);
   const n = ordered.length;
   const step = n <= 1 ? 0 : Math.min(next.spriteWidth * 1.15, (limit * 0.85) / (n - 1));
   const half = ((n - 1) / 2) * step;
@@ -646,25 +1045,37 @@ export function startMeeting(state: BrainState, now: number, rand: () => number)
 
   ordered.forEach((id, i) => {
     const a = next.agents[id];
-    const curX = agentX(a, now, limit);
+    const cur = agentPos(a, now);
     const slotX = Math.round(clamp(centerX + (i - (n - 1) / 2) * step, 0, limit));
     slots[id] = slotX;
 
-    const speed = walkSpeedPxPerSec(next, a) * MEETING_GATHER_MULTIPLIER;
-    const mv = makeMove(curX, slotX, speed, now, limit);
-    a.x = curX;
+    const onFloor = a.surfaceKey === FLOOR_KEY && Math.abs(cur.y - floorY) < 2;
+    const mv = onFloor
+      ? makeMove2D(cur.x, floorY, slotX, floorY, walkSpeedPxPerSec(next, a) * MEETING_GATHER_MULTIPLIER, now, 'linear')
+      : makeHopMove(cur.x, cur.y, slotX, floorY, next.speed, now);
+
+    a.x = cur.x;
+    a.y = cur.y;
+    a.surfaceKey = FLOOR_KEY;
+    a.surfaceRelX = relXOnSurface(floor, slotX, next.spriteWidth);
     a.move = mv;
     a.action = 'meeting';
+    a.exitPhase = null;
+    a.awaySide = null;
+    a.landJump = null;
     a.chasePartner = null;
     a.chaseRole = null;
     a.bubble = false;
     a.emote = null;
     a.emoteUntil = now;
+
     if (mv) {
-      a.facing = slotX < curX ? -1 : 1;
+      a.facing = slotX < cur.x ? -1 : 1;
+      if (mv.easing === 'hop') a.jumpSeq += 1;
       if (mv.durationMs > maxDur) maxDur = mv.durationMs;
     } else {
       a.x = slotX;
+      a.y = floorY;
       a.facing = slotX < centerX ? 1 : slotX > centerX ? -1 : i % 2 === 0 ? 1 : -1;
     }
   });
@@ -698,7 +1109,9 @@ export function startMeeting(state: BrainState, now: number, rand: () => number)
 function advanceMeeting(state: BrainState, now: number, rand: () => number): void {
   const m = state.meeting;
   if (!m) return;
-  const limit = maxX(state);
+  const floor = getFloor(state);
+  const limit = surfaceMaxX(floor, state.spriteWidth);
+  const floorY = surfaceTopY(floor, state.spriteWidth);
 
   if (m.phase === 'gather') {
     if (now >= m.talkStartAt) {
@@ -707,12 +1120,14 @@ function advanceMeeting(state: BrainState, now: number, rand: () => number): voi
         const a = state.agents[id];
         const slotX = clamp(m.slots[id] ?? a.x, 0, limit);
         a.x = slotX;
+        a.y = floorY;
+        a.surfaceKey = FLOOR_KEY;
+        a.surfaceRelX = relXOnSurface(floor, slotX, state.spriteWidth);
         a.move = null;
         a.facing = slotX < m.centerX ? 1 : slotX > m.centerX ? -1 : i % 2 === 0 ? 1 : -1;
       });
       assignMeetingSpeaker(state, now, rand);
     } else {
-      // Participants who reached their spot early face the gathering center while waiting.
       m.participants.forEach((id, i) => {
         const a = state.agents[id];
         if (!a.move) {
@@ -736,7 +1151,7 @@ function advanceMeeting(state: BrainState, now: number, rand: () => number): voi
           a.action = 'idle';
           a.actionUntil = Infinity;
         } else {
-          pickNextAction(state, a, now, rand, true);
+          pickNextAction(state, a, now, rand, false);
         }
       }
       return;
@@ -748,19 +1163,33 @@ function advanceMeeting(state: BrainState, now: number, rand: () => number): voi
 }
 
 function applyUserIdleInternal(state: BrainState, now: number): void {
-  const limit = maxX(state);
+  const floor = getFloor(state);
+  const floorMax = surfaceMaxX(floor, state.spriteWidth);
+  const floorY = surfaceTopY(floor, state.spriteWidth);
   state.userIdle = true;
   state.meeting = null;
+
   for (const id of AGENT_IDS) {
     const a = state.agents[id];
     if (!state.reducedMotion) {
-      stopAtCurrent(a, now, limit);
+      if (a.surfaceKey === AWAY_KEY) {
+        a.x = Math.round(clamp(a.x, 0, floorMax));
+        a.y = floorY;
+        a.surfaceKey = FLOOR_KEY;
+        a.surfaceRelX = relXOnSurface(floor, a.x, state.spriteWidth);
+        a.move = null;
+      } else {
+        stopAtCurrent(state, a, now);
+      }
       a.action = 'sit';
     } else {
       a.move = null;
       a.action = 'idle';
     }
     a.actionUntil = Infinity;
+    a.exitPhase = null;
+    a.awaySide = null;
+    a.landJump = null;
     a.chasePartner = null;
     a.chaseRole = null;
     a.mood = 'sleepy';
@@ -772,10 +1201,9 @@ function applyUserIdleInternal(state: BrainState, now: number): void {
   }
 }
 
-/** Advance expirations, moves, meetings, friendships, blinks and actions to `now`. */
+/** Advance expirations, moves, exits, meetings, friendships, blinks and actions to `now`. */
 export function step(state: BrainState, now: number, rand: () => number): BrainState {
   const next = cloneState(state);
-  const limit = maxX(next);
 
   // 1. User idle sleep after 90 s without input.
   if (next.reactionsEnabled && !next.userIdle && now - next.lastUserInputAt >= USER_IDLE_MS) {
@@ -796,20 +1224,28 @@ export function step(state: BrainState, now: number, rand: () => number): BrainS
     }
 
     if (a.move && now >= a.move.startMs + a.move.durationMs) {
-      a.x = clamp(a.move.toX, 0, limit);
+      a.x = a.move.toX;
+      a.y = a.move.toY;
       a.move = null;
+      const s = findSurface(next, a.surfaceKey);
+      if (s) {
+        a.x = clamp(a.x, surfaceMinX(s), surfaceMaxX(s, next.spriteWidth));
+        a.y = surfaceTopY(s, next.spriteWidth);
+        a.surfaceRelX = relXOnSurface(s, a.x, next.spriteWidth);
+      }
     } else if (!next.reducedMotion && a.move) {
-      a.x = agentX(a, now, limit);
+      const pos = positionAt(a.move, now);
+      a.x = pos.x;
+      a.y = pos.y;
     }
 
-    // Reset transient preview/poke jumps even for non-roaming agents.
     if (!a.roam && a.action === 'jump' && now >= a.actionUntil) {
       a.action = 'idle';
       a.actionUntil = Infinity;
     }
 
     // Random blink (~150 ms every 2–6 s) in neutral calm mood (skipped in reduced motion).
-    if (next.reducedMotion || a.mood !== 'neutral' || !a.roam) {
+    if (next.reducedMotion || a.mood !== 'neutral' || !a.roam || a.surfaceKey === AWAY_KEY) {
       a.blinking = false;
     } else if (a.blinking) {
       if (now >= a.blinkEndAt) {
@@ -840,7 +1276,7 @@ export function step(state: BrainState, now: number, rand: () => number): BrainS
 
   if (next.reducedMotion) return next;
 
-  // 4. Friendship overlap greetings.
+  // 4. Same-surface friendship overlap greetings.
   checkFriendships(next, now);
 
   // 5. Decisions for roaming agents whose current action finished.
@@ -848,10 +1284,19 @@ export function step(state: BrainState, now: number, rand: () => number): BrainS
     const a = next.agents[id];
     if (!a.roam) continue;
     if (now >= a.actionUntil) {
-      if (a.action === 'chase') {
+      if (a.action === 'exit') {
+        if (a.exitPhase === 'leaving') enterAwayPhase(next, a, now, rand);
+        else reenterFromAway(next, a, now, rand);
+      } else if (a.action === 'chase') {
         finishChase(next, a, now, rand);
+      } else if (a.action === 'hop' || a.action === 'fall') {
+        if (a.landJump) {
+          startJump(next, a, a.landJump, now);
+        } else {
+          pickNextAction(next, a, now, rand, true);
+        }
       } else {
-        pickNextAction(next, a, now, rand);
+        pickNextAction(next, a, now, rand, false);
       }
     }
   }
@@ -859,7 +1304,7 @@ export function step(state: BrainState, now: number, rand: () => number): BrainS
   return next;
 }
 
-/** App error reaction: target agent becomes sad, or angry + stomps if another error occurred within 30 s. */
+/** App error reaction: target hops onto its own surface when visible, becomes sad or angry + stomps within 30 s. */
 export function onError(
   state: BrainState,
   target: AgentId | null,
@@ -867,7 +1312,6 @@ export function onError(
   rand: () => number,
 ): BrainState {
   const next = cloneState(state);
-  const limit = maxX(next);
   const escalated = next.lastErrorAt !== null && now - next.lastErrorAt <= ERROR_ESCALATION_MS;
   const id: AgentId = target ?? (escalated && next.lastErrorAgent ? next.lastErrorAgent : pickRandomRoaming(next, rand));
 
@@ -885,9 +1329,6 @@ export function onError(
     a.moodUntil = now + dur;
     a.emote = 'anger';
     a.emoteUntil = now + dur;
-    if (!next.reducedMotion && a.roam && !next.meeting) {
-      startJump(a, 'stomp', now, limit);
-    }
   } else {
     a.mood = 'sad';
     a.moodUntil = now + dur;
@@ -895,10 +1336,21 @@ export function onError(
     a.emoteUntil = now + dur;
   }
 
+  if (!next.reducedMotion && a.roam && !next.meeting) {
+    const own = findOwnSurface(next, id);
+    if (own && a.surfaceKey !== own.key) {
+      startHopToSurface(next, a, own, now, rand, escalated ? 'stomp' : null);
+    } else if (a.surfaceKey === AWAY_KEY) {
+      startHopToSurface(next, a, own ?? getFloor(next), now, rand, escalated ? 'stomp' : null);
+    } else if (escalated) {
+      startJump(next, a, 'stomp', now);
+    }
+  }
+
   return next;
 }
 
-/** App success reaction: target agent becomes excited (two jumps + sparkle), others become happy. */
+/** App success reaction: target hops onto its own surface when visible + excited (double jump + sparkle), others happy. */
 export function onSuccess(
   state: BrainState,
   target: AgentId | null,
@@ -906,7 +1358,6 @@ export function onSuccess(
   rand: () => number,
 ): BrainState {
   const next = cloneState(state);
-  const limit = maxX(next);
   const id = target ?? pickRandomRoaming(next, rand);
   next.userIdle = false;
 
@@ -920,7 +1371,14 @@ export function onSuccess(
       a.emoteUntil = now + 6_500;
       a.bubble = false;
       if (!next.reducedMotion && a.roam && !next.meeting) {
-        startJump(a, 'double', now, limit);
+        const own = findOwnSurface(next, id);
+        if (own && a.surfaceKey !== own.key) {
+          startHopToSurface(next, a, own, now, rand, 'double');
+        } else if (a.surfaceKey === AWAY_KEY) {
+          startHopToSurface(next, a, own ?? getFloor(next), now, rand, 'double');
+        } else {
+          startJump(next, a, 'double', now);
+        }
       }
     } else {
       a.mood = 'happy';
@@ -930,11 +1388,10 @@ export function onSuccess(
   return next;
 }
 
-/** Navigating to a labeling module: its agent runs toward the middle and becomes excited. */
-export function onNavigate(state: BrainState, moduleId: string, now: number): BrainState {
+/** Navigating to a labeling module: its agent hops onto its own surface (title/nav) or runs to middle, excited. */
+export function onNavigate(state: BrainState, moduleId: string, now: number, rand: () => number = () => 0.5): BrainState {
   if (!isAgentId(moduleId)) return state;
   const next = cloneState(state);
-  const limit = maxX(next);
   const a = next.agents[moduleId];
   next.userIdle = false;
 
@@ -947,31 +1404,49 @@ export function onNavigate(state: BrainState, moduleId: string, now: number): Br
 
   if (next.reducedMotion || !a.roam || next.meeting) return next;
 
-  const curX = agentX(a, now, limit);
-  const midX = Math.round(limit / 2);
-  const runSpeed = walkSpeedPxPerSec(next, a) * RUN_MULTIPLIER;
-  const mv = makeMove(curX, midX, runSpeed, now, limit);
-  if (mv && Math.abs(midX - curX) >= 12) {
-    a.x = curX;
+  const own = findOwnSurface(next, moduleId);
+  if (own) {
+    if (a.surfaceKey !== own.key) {
+      startHopToSurface(next, a, own, now, rand, 'double');
+    } else {
+      startJump(next, a, 'double', now);
+    }
+    return next;
+  }
+
+  // Fallback when no own surface is visible: run toward middle of floor.
+  const floor = getFloor(next);
+  const cur = agentPos(a, now);
+  const midX = Math.round(surfaceMaxX(floor, next.spriteWidth) / 2);
+  const floorY = surfaceTopY(floor, next.spriteWidth);
+  const mv =
+    a.surfaceKey === FLOOR_KEY
+      ? makeMove2D(cur.x, floorY, midX, floorY, walkSpeedPxPerSec(next, a) * RUN_MULTIPLIER, now, 'linear')
+      : makeHopMove(cur.x, cur.y, midX, floorY, next.speed, now);
+
+  a.surfaceKey = FLOOR_KEY;
+  a.surfaceRelX = relXOnSurface(floor, midX, next.spriteWidth);
+  a.exitPhase = null;
+  a.awaySide = null;
+  if (mv && Math.abs(midX - cur.x) >= 12) {
+    a.x = cur.x;
+    a.y = cur.y;
     a.move = mv;
-    a.facing = midX < curX ? -1 : 1;
-    a.action = 'run';
+    a.facing = midX < cur.x ? -1 : 1;
+    a.action = mv.easing === 'hop' ? 'hop' : 'run';
+    if (mv.easing === 'hop') a.jumpSeq += 1;
     a.actionUntil = now + mv.durationMs;
-    a.chasePartner = null;
-    a.chaseRole = null;
   } else {
-    startJump(a, 'double', now, limit);
+    startJump(next, a, 'double', now);
   }
   return next;
 }
 
-/** Direct pointer poke on an agent: happy + heart + hop; 4 pokes within 3 s → angry + anger + stomp. */
+/** Direct pointer poke on an agent: happy + heart + hop; 4 pokes within 3 s -> angry + anger + stomp. */
 export function onPoke(state: BrainState, id: AgentId, now: number): BrainState {
   const next = cloneState(state);
-  const limit = maxX(next);
   next.lastUserInputAt = now;
   if (next.userIdle) {
-    // Waking by poke wakes everyone else gently too.
     next.userIdle = false;
     for (const otherId of AGENT_IDS) {
       if (otherId === id) continue;
@@ -997,16 +1472,16 @@ export function onPoke(state: BrainState, id: AgentId, now: number): BrainState 
     a.moodUntil = now + 6_000;
     a.emote = 'anger';
     a.emoteUntil = now + 6_000;
-    if (!next.reducedMotion && !next.meeting) {
-      startJump(a, 'stomp', now, limit);
+    if (!next.reducedMotion && !next.meeting && a.surfaceKey !== AWAY_KEY) {
+      startJump(next, a, 'stomp', now);
     }
   } else {
     a.mood = 'happy';
     a.moodUntil = now + 5_000;
     a.emote = 'heart';
     a.emoteUntil = now + 2_500;
-    if (!next.reducedMotion && !next.meeting) {
-      startJump(a, 'hop', now, limit);
+    if (!next.reducedMotion && !next.meeting && a.surfaceKey !== AWAY_KEY) {
+      startJump(next, a, 'hop', now);
     }
   }
   return next;
@@ -1041,7 +1516,7 @@ export function onUserActive(state: BrainState, now: number, rand: () => number)
   return next;
 }
 
-/** Explicitly set an agent's mood for `durationMs` (used by mood test buttons and debug hook). */
+/** Explicitly set an agent's mood for `durationMs` (mood test buttons and debug hook). */
 export function setMood(
   state: BrainState,
   id: AgentId,
@@ -1050,7 +1525,6 @@ export function setMood(
   now: number,
 ): BrainState {
   const next = cloneState(state);
-  const limit = maxX(next);
   const a = next.agents[id];
   next.userIdle = false;
 
@@ -1062,12 +1536,12 @@ export function setMood(
   a.bubble = false;
   a.blinking = false;
 
-  if (!next.reducedMotion && a.roam && !next.meeting) {
-    if (mood === 'excited') startJump(a, 'double', now, limit);
-    else if (mood === 'angry') startJump(a, 'stomp', now, limit);
-    else if (mood === 'happy') startJump(a, 'hop', now, limit);
+  if (!next.reducedMotion && a.roam && !next.meeting && a.surfaceKey !== AWAY_KEY) {
+    if (mood === 'excited') startJump(next, a, 'double', now);
+    else if (mood === 'angry') startJump(next, a, 'stomp', now);
+    else if (mood === 'happy') startJump(next, a, 'hop', now);
     else if (mood === 'sleepy') {
-      stopAtCurrent(a, now, limit);
+      stopAtCurrent(next, a, now);
       a.action = 'sit';
       a.actionUntil = until;
     }
@@ -1075,55 +1549,128 @@ export function setMood(
   return next;
 }
 
-/** Update world dimensions, clamping all agent coordinates and active moves into bounds. */
-export function resize(
+/**
+ * Update viewport dimensions and visible DOM surfaces (scroll, resize, hashchange, or pre-plan refresh).
+ * - If an agent's surface moved (scroll/resize): keep its relative x on that surface and snap (no transition) to new y.
+ * - If an agent's surface disappeared: fall quickly to the floor.
+ * - If an agent's surface is unchanged: leave active transitions undisturbed.
+ */
+export function syncSurfaces(
   state: BrainState,
-  floorWidth: number,
+  rawSurfaces: readonly Surface[],
+  worldWidth: number,
+  worldHeight: number,
   spriteWidth: number,
   now: number,
   rtl: boolean = state.rtl,
 ): BrainState {
   const next = cloneState(state);
-  next.floorWidth = Math.max(0, floorWidth);
-  next.spriteWidth = Math.max(1, spriteWidth);
+  const oldSurfaces = new Map(state.surfaces.map((s) => [s.key, s]));
+  const oldSpriteWidth = state.spriteWidth;
+
+  next.worldWidth = Math.max(0, Math.round(worldWidth));
+  next.worldHeight = Math.max(0, Math.round(worldHeight));
+  next.spriteWidth = Math.max(1, Math.round(spriteWidth));
   next.rtl = rtl;
-  const limit = maxX(next);
+  next.surfaces = normalizeSurfaces(rawSurfaces, next.worldWidth, next.worldHeight);
+
+  const newMap = new Map(next.surfaces.map((s) => [s.key, s]));
+  const floor = newMap.get(FLOOR_KEY)!;
 
   if (next.reducedMotion) {
     const roamMap = {} as Record<AgentId, boolean>;
     for (const id of AGENT_IDS) roamMap[id] = next.agents[id].roam;
-    const pos = reducedMotionPositions(next.floorWidth, next.spriteWidth, next.rtl, roamMap);
+    const pos = reducedMotionPositions(next.worldWidth, next.worldHeight, next.spriteWidth, next.rtl, roamMap);
     for (const id of AGENT_IDS) {
-      next.agents[id].x = pos[id];
-      next.agents[id].move = null;
-      next.agents[id].action = 'idle';
+      const a = next.agents[id];
+      a.x = pos.x[id];
+      a.y = pos.y;
+      a.surfaceKey = FLOOR_KEY;
+      a.surfaceRelX = relXOnSurface(floor, a.x, next.spriteWidth);
+      a.move = null;
+      a.action = 'idle';
     }
     return next;
   }
 
+  const floorY = surfaceTopY(floor, next.spriteWidth);
+  const floorMax = surfaceMaxX(floor, next.spriteWidth);
+
   for (const id of AGENT_IDS) {
     const a = next.agents[id];
-    const curX = clamp(agentX(a, now), 0, limit);
-    a.x = curX;
-    if (a.move) {
-      const toX = clamp(a.move.toX, 0, limit);
-      const remaining = Math.max(0, a.move.startMs + a.move.durationMs - now);
-      if (Math.abs(toX - curX) < 0.5 || remaining <= 0) {
-        a.x = toX;
-        a.move = null;
-      } else {
-        a.move = { fromX: curX, toX, startMs: now, durationMs: remaining };
+
+    // Away / exiting agents stay clipped off-screen cleanly.
+    if (a.action === 'exit' || a.surfaceKey === AWAY_KEY) {
+      a.y = clamp(a.y, 0, floorY);
+      if (a.exitPhase === 'away' && a.awaySide) {
+        a.x = offscreenX(a.awaySide, next.worldWidth, next.spriteWidth);
+        a.y = floorY;
+      } else if (a.move && a.awaySide) {
+        const cur = agentPos(a, now);
+        const destX = offscreenX(a.awaySide, next.worldWidth, next.spriteWidth);
+        const rem = Math.max(120, a.move.startMs + a.move.durationMs - now);
+        a.x = cur.x;
+        a.y = clamp(cur.y, 0, floorY);
+        a.move = { fromX: a.x, fromY: a.y, toX: destX, toY: a.y, startMs: now, durationMs: rem, easing: 'linear' };
       }
+      continue;
+    }
+
+    const s = newMap.get(a.surfaceKey);
+    if (!s) {
+      // Surface scrolled out or disappeared -> fall to the floor!
+      startFallToFloor(next, a, now);
+      continue;
+    }
+
+    const oldS = oldSurfaces.get(a.surfaceKey);
+    const geomChanged =
+      !oldS ||
+      Math.abs(oldS.x0 - s.x0) >= 1 ||
+      Math.abs(oldS.x1 - s.x1) >= 1 ||
+      Math.abs(oldS.y - s.y) >= 1 ||
+      oldSpriteWidth !== next.spriteWidth;
+
+    if (!geomChanged) continue;
+
+    const minX = surfaceMinX(s);
+    const maxS = surfaceMaxX(s, next.spriteWidth);
+    const newY = surfaceTopY(s, next.spriteWidth);
+
+    // Mid-air hop/fall/meeting-descent: retarget landing coordinates on the moved surface.
+    if (a.move && (a.action === 'hop' || a.action === 'fall' || (a.action === 'meeting' && a.move.easing === 'hop'))) {
+      const cur = agentPos(a, now);
+      const toX = xFromRelOnSurface(s, a.surfaceRelX, next.spriteWidth);
+      const rem = Math.max(80, a.move.startMs + a.move.durationMs - now);
+      a.x = cur.x;
+      a.y = cur.y;
+      a.move = { fromX: cur.x, fromY: cur.y, toX, toY: newY, startMs: now, durationMs: rem, easing: a.move.easing };
+      continue;
+    }
+
+    // Grounded on this surface: preserve relative x and snap (move = null, no transition) to the new y.
+    const curPos = agentPos(a, now);
+    const rel = oldS ? relXOnSurface(oldS, curPos.x, oldSpriteWidth) : a.surfaceRelX;
+    a.surfaceRelX = rel;
+    a.x = clamp(xFromRelOnSurface(s, rel, next.spriteWidth), minX, maxS);
+    a.y = newY;
+    a.move = null;
+    if (a.action === 'walk' || a.action === 'run' || a.action === 'chase') {
+      a.action = 'idle';
+      a.actionUntil = now + 260;
+      a.chasePartner = null;
+      a.chaseRole = null;
     }
   }
 
   if (next.meeting) {
-    next.meeting.centerX = clamp(next.meeting.centerX, 0, limit);
+    next.meeting.centerX = clamp(next.meeting.centerX, 0, floorMax);
     for (const id of next.meeting.participants) {
-      const s = next.meeting.slots[id];
-      if (s !== undefined) next.meeting.slots[id] = clamp(s, 0, limit);
+      const slot = next.meeting.slots[id];
+      if (slot !== undefined) next.meeting.slots[id] = clamp(slot, 0, floorMax);
     }
   }
+
   return next;
 }
 
@@ -1142,10 +1689,10 @@ export function updateConfig(
   rand: () => number,
 ): BrainState {
   const next = cloneState(state);
-  const limit = maxX(next);
   const prevSpeed = next.speed;
   const prevReduced = next.reducedMotion;
   const prevRtl = next.rtl;
+  const floor = getFloor(next);
 
   if (patch.speed !== undefined) next.speed = patch.speed;
   if (patch.meetingsEnabled !== undefined) next.meetingsEnabled = patch.meetingsEnabled;
@@ -1161,7 +1708,7 @@ export function updateConfig(
         roamChanged = true;
         next.agents[id].roam = r;
         if (!r) {
-          stopAtCurrent(next.agents[id], now, limit);
+          stopAtCurrent(next, next.agents[id], now);
           next.agents[id].action = 'idle';
           next.agents[id].actionUntil = Infinity;
           next.agents[id].bubble = false;
@@ -1178,17 +1725,22 @@ export function updateConfig(
     }
   }
 
-  // Re-layout static row when entering reducedMotion or when rtl/roam changes in reducedMotion.
   if (next.reducedMotion && (!prevReduced || next.rtl !== prevRtl || roamChanged)) {
     const roamMap = {} as Record<AgentId, boolean>;
     for (const id of AGENT_IDS) roamMap[id] = next.agents[id].roam;
-    const pos = reducedMotionPositions(next.floorWidth, next.spriteWidth, next.rtl, roamMap);
+    const pos = reducedMotionPositions(next.worldWidth, next.worldHeight, next.spriteWidth, next.rtl, roamMap);
     for (const id of AGENT_IDS) {
-      next.agents[id].x = pos[id];
-      next.agents[id].move = null;
-      next.agents[id].action = 'idle';
-      next.agents[id].actionUntil = Infinity;
-      next.agents[id].blinking = false;
+      const a = next.agents[id];
+      a.x = pos.x[id];
+      a.y = pos.y;
+      a.surfaceKey = FLOOR_KEY;
+      a.surfaceRelX = relXOnSurface(floor, a.x, next.spriteWidth);
+      a.move = null;
+      a.action = 'idle';
+      a.actionUntil = Infinity;
+      a.blinking = false;
+      a.exitPhase = null;
+      a.awaySide = null;
     }
     if (next.meeting && next.meeting.phase === 'gather') {
       next.meeting = null;
@@ -1196,7 +1748,6 @@ export function updateConfig(
     return next;
   }
 
-  // Leaving reducedMotion: wake agents into normal actions.
   if (!next.reducedMotion && prevReduced) {
     for (const id of AGENT_IDS) {
       const a = next.agents[id];
@@ -1209,18 +1760,26 @@ export function updateConfig(
     return next;
   }
 
-  // Speed changed: rescale active moves smoothly from current position.
   if (!next.reducedMotion && next.speed !== prevSpeed && prevSpeed > 0) {
     const ratio = prevSpeed / next.speed;
     for (const id of AGENT_IDS) {
       const a = next.agents[id];
       if (a.move) {
-        const curX = agentX(a, now, limit);
+        const cur = agentPos(a, now);
         const rem = Math.max(0, a.move.startMs + a.move.durationMs - now);
         const nextDur = Math.max(120, Math.round(rem * ratio));
-        a.x = curX;
-        a.move = { fromX: curX, toX: a.move.toX, startMs: now, durationMs: nextDur };
-        if (a.action === 'walk' || a.action === 'run') {
+        a.x = cur.x;
+        a.y = cur.y;
+        a.move = {
+          fromX: cur.x,
+          fromY: cur.y,
+          toX: a.move.toX,
+          toY: a.move.toY,
+          startMs: now,
+          durationMs: nextDur,
+          easing: a.move.easing,
+        };
+        if (a.action === 'walk' || a.action === 'run' || a.action === 'hop' || (a.action === 'exit' && a.exitPhase === 'leaving')) {
           a.actionUntil = now + nextDur;
         }
       }
@@ -1230,7 +1789,18 @@ export function updateConfig(
   return next;
 }
 
-/** Return the earliest timestamp > `now` (or `now` if due) when `step()` should next run, or null if idle. */
+/** Whether any roaming agent is due to plan a move/decision at or before `now` (used to refresh DOM surfaces). */
+export function needsSurfacePlan(state: BrainState, now: number): boolean {
+  if (state.reducedMotion || state.userIdle || state.meeting) return false;
+  if (state.meetingsEnabled && now >= state.nextMeetingAt) return true;
+  for (const id of AGENT_IDS) {
+    const a = state.agents[id];
+    if (a.roam && now >= a.actionUntil) return true;
+  }
+  return false;
+}
+
+/** Return the earliest timestamp when `step()` should next run, or null if nothing is scheduled. */
 export function nextWakeAt(state: BrainState, now: number): number | null {
   let earliest = Infinity;
   const consider = (t: number) => {
@@ -1264,26 +1834,26 @@ export function nextWakeAt(state: BrainState, now: number): number | null {
     if (!state.reducedMotion && !state.userIdle) {
       consider(a.actionUntil);
       if (a.move) consider(a.move.startMs + a.move.durationMs);
-      if (a.mood === 'neutral') {
+      if (a.mood === 'neutral' && a.surfaceKey !== AWAY_KEY) {
         consider(a.blinking ? a.blinkEndAt : a.nextBlinkAt);
       }
     }
   }
 
-  // Analytical crossing wakeup for calm roaming pairs so friendship hearts fire right as they overlap.
+  // Analytical crossing wakeup for calm pairs on the SAME surface so friendship hearts fire right as they overlap.
   if (!state.reducedMotion && !state.meeting && !state.userIdle) {
-    const limit = maxX(state);
-    const calm = AGENT_IDS.map((id) => state.agents[id]).filter(isCalmForGreeting);
+    const calm = AGENT_IDS.map((id) => state.agents[id]).filter(isGroundedCalm);
     for (let i = 0; i < calm.length; i++) {
       const a = calm[i];
       const vA = a.move && a.move.durationMs > 0 ? (a.move.toX - a.move.fromX) / a.move.durationMs : 0;
-      const xA = agentX(a, now, limit);
+      const xA = agentPos(a, now).x;
       const endA = a.move ? a.move.startMs + a.move.durationMs : a.actionUntil;
       for (let j = i + 1; j < calm.length; j++) {
         const b = calm[j];
+        if (a.surfaceKey !== b.surfaceKey) continue;
         const vB = b.move && b.move.durationMs > 0 ? (b.move.toX - b.move.fromX) / b.move.durationMs : 0;
         if (Math.abs(vA - vB) < 1e-6) continue;
-        const xB = agentX(b, now, limit);
+        const xB = agentPos(b, now).x;
         const endB = b.move ? b.move.startMs + b.move.durationMs : b.actionUntil;
         const tCross = now + (xB - xA) / (vA - vB);
         if (tCross > now && tCross <= Math.min(endA, endB)) {

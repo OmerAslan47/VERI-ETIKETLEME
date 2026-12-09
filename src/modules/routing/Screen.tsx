@@ -32,9 +32,9 @@ const moodKey = (mood: Mood): Key => `screen.routing.mood.${mood}` as Key;
 const colorKey = (id: (typeof COLOR_SWATCHES)[number]['id']): Key => `screen.routing.color.${id}` as Key;
 
 const SIZE_OPTIONS: readonly { value: AgentSize; labelKey: Key }[] = [
-  { value: 2, labelKey: 'screen.routing.sizeSmall' },
-  { value: 3, labelKey: 'screen.routing.sizeMedium' },
-  { value: 4, labelKey: 'screen.routing.sizeLarge' },
+  { value: 1.5, labelKey: 'screen.routing.sizeSmall' },
+  { value: 2, labelKey: 'screen.routing.sizeMedium' },
+  { value: 3, labelKey: 'screen.routing.sizeLarge' },
 ];
 
 export default function RoutingScreen({ t, lang }: ScreenProps) {

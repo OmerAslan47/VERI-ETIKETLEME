@@ -36,13 +36,15 @@ Kullanıcı ad, renk ve aksesuarı değiştirebilir. Ajanların asıl işi (mode
     - metin: mezuniyet kepi
   - 10 duygu simgesi.
   - SVG `crispEdges`, aynı renkli yatay pikseller tek dikdörtgende birleşir. Görsel dosyası, font ve ağ yoktur.
-- **Hareket:**
-  - Ajanlar içerik alanının altında, bir "zemin" üstünde yürür.
-  - Kararlar zamanlayıcıyla verilir, bir hareket CSS `transform` geçişidir. Bacaklar CSS `steps()` ile oynar, zıplama CSS anahtar kareleriyle.
-  - Kare başına çalışan bir JS döngüsü yoktur.
-- **Davranış beyni (`brain.ts`):** saf ve DOM'suzdur; zaman ve rastgelelik parametre olarak verilir.
-  - Eylemler: bekleme, yürüme, koşma, zıplama, oturma/uyuma, kovalamaca, toplantı.
-  - Duygu kuralları ve süre sonunda nötre dönüş bu katmandadır.
+- **Hareket (2B metin satır yüzeyleri ve zemin):**
+  - Katman kenar çubuğu dahil tüm pencereyi kaplar (`position: fixed; inset: 0`); ajanlar yalnız alt kenarda değil, görünür metinlerin tam üstünde ve UI kutularında platform gibi yürür, yüzeyden yüzeye parabolik atlar (`hop`), altındaki yüzey kaybolunca zemine düşer (`fall`) ve zaman zaman pencere kenarından çıkıp 3–8 sn sonra geri girer (`exit`).
+  - Metin içeren öğelerde (`h1`–`h3`, kenar çubuğu `nav a`, `p`, `label`, `button.primary`) yüzey, `Range.getClientRects()` ile ilk boş olmayan satırın birleştirilmiş (±2 px) yatay aralığı ve `rect.top + round(0,28 × font-size)` büyük harf üst çizgisidir; böylece ayaklar dolgu boşluğunda yüzmeden doğrudan harflerin üstüne basar. Metinsiz kutular (`.tool`, `.slot-tabs`, `.facts`, `.controls`) kenarlık kutusunun üst kenarını kullanır (`dialog` ve katman hariç, en az 1 ajan genişliği, en çok 80 yüzey).
+  - Her ajanın kendi modül bağlantısı (`nav a[href="#/<id>"]`) ve o modül açıkken ekran `h1` başlığı kendi alanıdır; planlamada ağırlıklar ~%30 kendi yüzeyi, ~%40 diğer metin yüzeyleri, ~%20 zemin, ~%10 çıkış (toplantı ve duygu tepkisinde çıkış yok).
+  - Yüzeyler yalnız karar öncesi, pencere boyutu, `hashchange` ve 200 ms kısıtlı `scroll` olayında toplanır (< 2 ms). Kaydırmada yüzeyi görünür kalan ajan göreceli x konumunu korur ve yeni y'ye geçişsiz oturur.
+  - Kararlar zamanlayıcıyla verilir, hareket CSS `transform: translate(x, y)` geçişidir. Bacaklar CSS `steps()` ile oynar, havadayken bacak karesi 2 ve zıplama/atlama CSS anahtar kareleriyledir. Kare başına çalışan bir JS döngüsü yoktur.
+- **Davranış beyni (`brain.ts`, `surfaces.ts`):** saf ve DOM'suzdur; zaman, yüzey listesi ve rastgelelik parametre olarak verilir.
+  - Eylemler: bekleme, yürüme, koşma, zıplama, yüzeye atlama (`hop`), düşme (`fall`), ekran dışına çıkış/giriş (`exit`), oturma/uyuma, aynı yüzeyde kovalamaca ve arkadaşlık kalbi, zeminde toplantı.
+  - Hata, başarı ve modül gezintisinde ilgili ajan görünürse kendi başlığına atlar; duygu kuralları ve süre sonunda nötre dönüş bu katmandadır.
 - **Uygulamaya tepki, başka modüllere dokunmadan:**
   - Tek bir `MutationObserver` yeni `.error` / `[role=alert]` (hata) ve `.result` (başarı) öğelerini izler.
   - `window` hataları da hata sayılır.
@@ -55,7 +57,7 @@ Kullanıcı ad, renk ve aksesuarı değiştirebilir. Ajanların asıl işi (mode
   - Azaltılmış harekette ajanlar köşede durur, yalnız yüzleri değişir.
   - Gizli pencerede zamanlayıcılar durur.
 - **Özelleştirme (`localStorage` `agents.v1`):**
-  - açık/kapalı; her ekranda ya da yalnız ajan sayfasında; boyut; hız; toplantılar; uygulamaya tepki
+  - açık/kapalı; her ekranda ya da yalnız ajan sayfasında; boyut (küçük 24 px / ölçek 1,5 varsayılan, orta 32 px / 2, büyük 48 px / 3; eski kayıtlı `4` değeri `3`'e eşlenir); hız; toplantılar; uygulamaya tepki
   - ajan başına: ad, renk (8 hazır renk), aksesuar, gezinme
 - **Ajan sayfası (`#/routing`):** büyük sahne, ajan başına özelleştirme kartı ve duygu deneme düğmeleri, genel ayarlar. Model önerisi `PlannedSlots` içinde "henüz yok" olarak kalır.
 
@@ -76,5 +78,5 @@ Kullanıcı ad, renk ve aksesuarı değiştirebilir. Ajanların asıl işi (mode
    - başka modüllerin uçtan uca testlerinin hâlâ geçmesi
 
 ## 5. Sınırlar
-- Ajanlar yalnız içerik alanının alt kenarında yürür; duvara tırmanma yoktur.
+- Ajanlar görünür metin/UI yüzeylerinin üst kenarlarında ve alt zeminde gezer; pencere kenarlarına tırmanma ya da `dialog` içine girme yoktur.
 - Toplantıdaki konuşma balonları metin değil, simgedir. Böylece 7 dilde de aynı kalır.

@@ -24,11 +24,11 @@ function memoryStorage(initial: Record<string, string> = {}): StorageLike & { da
   };
 }
 
-test('defaultSettings provides expected defaults for all five agents', () => {
+test('defaultSettings provides expected defaults (size 1.5 = 24 px) for all five agents', () => {
   const s = defaultSettings();
   assert.equal(s.enabled, true);
   assert.equal(s.scope, 'everywhere');
-  assert.equal(s.size, 3);
+  assert.equal(s.size, 1.5);
   assert.equal(s.speed, 1);
   assert.equal(s.meetings, true);
   assert.equal(s.reactions, true);
@@ -38,7 +38,13 @@ test('defaultSettings provides expected defaults for all five agents', () => {
   }
 });
 
-test('sanitizeSettings falls back invalid values field by field while keeping valid ones', () => {
+test('sanitizeSettings falls back invalid values field by field and migrates old stored sizes (2, 3, 4)', () => {
+  // Legacy stored sizes remain valid: 2 -> medium (2), 3 -> large (3), 4 -> large (3).
+  assert.equal(sanitizeSettings({ size: 1.5 }).size, 1.5);
+  assert.equal(sanitizeSettings({ size: 2 }).size, 2);
+  assert.equal(sanitizeSettings({ size: 3 }).size, 3);
+  assert.equal(sanitizeSettings({ size: 4 }).size, 3);
+
   const cleaned = sanitizeSettings({
     enabled: false,
     scope: 'bogus',
@@ -70,7 +76,7 @@ test('sanitizeSettings falls back invalid values field by field while keeping va
 
   assert.equal(cleaned.enabled, false);
   assert.equal(cleaned.scope, 'everywhere');
-  assert.equal(cleaned.size, 3);
+  assert.equal(cleaned.size, 1.5);
   assert.equal(cleaned.speed, 1);
   assert.equal(cleaned.meetings, true);
   assert.equal(cleaned.reactions, false);
@@ -105,7 +111,7 @@ test('loadSettings and saveSettings round-trip through localStorage key agents.v
   const custom = defaultSettings();
   custom.enabled = false;
   custom.scope = 'agents-page';
-  custom.size = 4;
+  custom.size = 3;
   custom.speed = 1.6;
   custom.meetings = false;
   custom.agents['pointcloud-3d'] = { name: 'Küpik', color: '#14b8a6', accessory: false, roam: true };

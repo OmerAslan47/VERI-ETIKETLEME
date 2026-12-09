@@ -1,11 +1,12 @@
-// Module-level shared store for agent settings and live brain state.
+// Module-level shared store for agent settings and live 2-D brain state.
 // Keeps React/SVG out so App.tsx can subscribe to enabled/scope without eagerly loading AgentLayer.
 
 import {
   agentFromHash,
-  agentX,
+  agentPos,
   createBrain,
   isAgentId,
+  needsSurfacePlan,
   nextWakeAt,
   onError,
   onNavigate,
@@ -13,12 +14,15 @@ import {
   onSuccess,
   onUserActive,
   onUserIdle,
-  resize,
   setMood,
   startMeeting,
   step,
+  surfaceTag,
+  syncSurfaces,
   updateConfig,
   type BrainState,
+  type Surface,
+  type SurfaceTag,
 } from './brain.ts';
 import {
   defaultSettings,
@@ -30,6 +34,14 @@ import {
 } from './settings.ts';
 import { AGENT_IDS, MOODS, SIZE, type AgentId, type Mood } from './sprites.ts';
 
+export interface SurfaceSnapshot {
+  surfaces: Surface[];
+  viewWidth: number;
+  viewHeight: number;
+  rtl: boolean;
+  durationMs: number;
+}
+
 export interface AgentsDebugApi {
   meet(): void;
   mood(id: string, mood: string): void;
@@ -37,7 +49,11 @@ export interface AgentsDebugApi {
     enabled: boolean;
     scope: AgentSettings['scope'];
     floorWidth: number;
+    worldWidth: number;
+    worldHeight: number;
     spriteWidth: number;
+    surfaceCount: number;
+    lastCollectMs: number;
     reducedMotion: boolean;
     userIdle: boolean;
     meeting: { phase: 'gather' | 'talk'; centerX: number; participants: AgentId[] } | null;
@@ -45,6 +61,9 @@ export interface AgentsDebugApi {
       AgentId,
       {
         x: number;
+        y: number;
+        surface: SurfaceTag;
+        surfaceKey: string;
         action: string;
         mood: Mood;
         emote: string;
@@ -68,6 +87,7 @@ export interface AgentSnapshot {
 }
 
 type Listener = () => void;
+type SurfaceCollector = () => SurfaceSnapshot;
 
 const listeners = new Set<Listener>();
 let settings: AgentSettings = loadSettings();
@@ -82,9 +102,14 @@ function detectRtl(): boolean {
   return document.documentElement.dir === 'rtl';
 }
 
-function initialFloorWidth(): number {
-  if (typeof window === 'undefined') return 600;
-  return Math.max(200, window.innerWidth - 272);
+function initialWorldWidth(): number {
+  if (typeof window === 'undefined') return 800;
+  return Math.max(200, window.innerWidth);
+}
+
+function initialWorldHeight(): number {
+  if (typeof window === 'undefined') return 560;
+  return Math.max(200, window.innerHeight);
 }
 
 function roamMapFrom(s: AgentSettings): Record<AgentId, boolean> {
@@ -94,8 +119,9 @@ function roamMapFrom(s: AgentSettings): Record<AgentId, boolean> {
 }
 
 let brain: BrainState = createBrain({
-  floorWidth: initialFloorWidth(),
-  spriteWidth: SIZE * settings.size,
+  worldWidth: initialWorldWidth(),
+  worldHeight: initialWorldHeight(),
+  spriteWidth: Math.round(SIZE * settings.size),
   speed: settings.speed,
   meetingsEnabled: settings.meetings,
   reactionsEnabled: settings.reactions,
@@ -111,6 +137,8 @@ let wakeTimer: number | null = null;
 let layerMounted = false;
 let previewMounted = false;
 let currentModuleId = '';
+let surfaceCollector: SurfaceCollector | null = null;
+let lastCollectMs = 0;
 let hidden = typeof document !== 'undefined' ? document.hidden : false;
 
 function emit(): void {
@@ -123,6 +151,21 @@ function clearWake(): void {
     clearTimeout(wakeTimer);
     wakeTimer = null;
   }
+}
+
+function pullSurfaces(now: number): void {
+  if (!surfaceCollector) return;
+  const collected = surfaceCollector();
+  lastCollectMs = Math.round(collected.durationMs * 100) / 100;
+  brain = syncSurfaces(
+    brain,
+    collected.surfaces,
+    collected.viewWidth,
+    collected.viewHeight,
+    Math.round(SIZE * settings.size),
+    now,
+    collected.rtl,
+  );
 }
 
 function nextPreviewMoodWake(state: BrainState, now: number): number | null {
@@ -160,11 +203,14 @@ function schedule(): void {
     wakeTimer = null;
     if (hidden) return;
     if (layerMounted && settings.enabled) {
-      brain = step(brain, Date.now(), Math.random);
+      const t = Date.now();
+      if (needsSurfacePlan(brain, t)) {
+        pullSurfaces(t);
+      }
+      brain = step(brain, t, Math.random);
       emit();
       schedule();
     } else if (previewMounted) {
-      // Only expire preview moods/emotes/jumps when global layer is off.
       const t = Date.now();
       let changed = false;
       const nextAgents = { ...brain.agents };
@@ -217,12 +263,15 @@ export function syncDebugHook(): void {
     },
     state() {
       const now = Date.now();
-      const limit = Math.max(0, brain.floorWidth - brain.spriteWidth);
       const agents = {} as ReturnType<AgentsDebugApi['state']>['agents'];
       for (const id of AGENT_IDS) {
         const a = brain.agents[id];
+        const pos = agentPos(a, now);
         agents[id] = {
-          x: Math.round(agentX(a, now, limit)),
+          x: Math.round(pos.x),
+          y: Math.round(pos.y),
+          surface: surfaceTag(brain, a),
+          surfaceKey: a.surfaceKey,
           action: a.action,
           mood: a.mood,
           emote: a.emote ?? '',
@@ -234,8 +283,12 @@ export function syncDebugHook(): void {
       return {
         enabled: settings.enabled,
         scope: settings.scope,
-        floorWidth: brain.floorWidth,
+        floorWidth: brain.worldWidth,
+        worldWidth: brain.worldWidth,
+        worldHeight: brain.worldHeight,
         spriteWidth: brain.spriteWidth,
+        surfaceCount: brain.surfaces.length,
+        lastCollectMs,
         reducedMotion: brain.reducedMotion,
         userIdle: brain.userIdle,
         meeting: brain.meeting
@@ -263,6 +316,17 @@ export function subscribeAgents(listener: Listener): () => void {
 
 export function getAgentSnapshot(): AgentSnapshot {
   return snapshot;
+}
+
+export function setSurfaceCollector(collector: SurfaceCollector | null): void {
+  surfaceCollector = collector;
+}
+
+export function refreshSurfaces(): void {
+  const now = Date.now();
+  pullSurfaces(now);
+  emit();
+  schedule();
 }
 
 export function setLayerMounted(active: boolean): void {
@@ -297,9 +361,13 @@ export function updateSettings(updater: (prev: AgentSettings) => AgentSettings):
   saveSettings(settings);
 
   const now = Date.now();
-  const nextSpriteWidth = SIZE * settings.size;
+  const nextSpriteWidth = Math.round(SIZE * settings.size);
   if (nextSpriteWidth !== brain.spriteWidth) {
-    brain = resize(brain, brain.floorWidth, nextSpriteWidth, now, brain.rtl);
+    if (surfaceCollector) {
+      pullSurfaces(now);
+    } else {
+      brain = syncSurfaces(brain, brain.surfaces, brain.worldWidth, brain.worldHeight, nextSpriteWidth, now, brain.rtl);
+    }
   }
   brain = updateConfig(
     brain,
@@ -334,14 +402,6 @@ export function toggleAgentsEnabled(): void {
   updateSettings((prev) => ({ ...prev, enabled: !prev.enabled }));
 }
 
-export function resizeWorld(floorWidth: number, rtl: boolean): void {
-  const spriteWidth = SIZE * settings.size;
-  if (floorWidth === brain.floorWidth && spriteWidth === brain.spriteWidth && rtl === brain.rtl) return;
-  brain = resize(brain, floorWidth, spriteWidth, Date.now(), rtl);
-  emit();
-  schedule();
-}
-
 export function setReducedMotion(reduced: boolean): void {
   if (reduced === brain.reducedMotion) return;
   brain = updateConfig(brain, { reducedMotion: reduced }, Date.now(), Math.random);
@@ -350,7 +410,9 @@ export function setReducedMotion(reduced: boolean): void {
 }
 
 export function triggerMeeting(): void {
-  brain = startMeeting(brain, Date.now(), Math.random);
+  const now = Date.now();
+  pullSurfaces(now);
+  brain = startMeeting(brain, now, Math.random);
   emit();
   schedule();
 }
@@ -379,14 +441,18 @@ function activeTargetAgent(): AgentId | null {
 
 export function notifyAppError(): void {
   if (!settings.reactions) return;
-  brain = onError(brain, activeTargetAgent(), Date.now(), Math.random);
+  const now = Date.now();
+  pullSurfaces(now);
+  brain = onError(brain, activeTargetAgent(), now, Math.random);
   emit();
   schedule();
 }
 
 export function notifyAppSuccess(): void {
   if (!settings.reactions) return;
-  brain = onSuccess(brain, activeTargetAgent(), Date.now(), Math.random);
+  const now = Date.now();
+  pullSurfaces(now);
+  brain = onSuccess(brain, activeTargetAgent(), now, Math.random);
   emit();
   schedule();
 }
@@ -394,7 +460,9 @@ export function notifyAppSuccess(): void {
 export function notifyNavigate(moduleId: string): void {
   if (!settings.reactions) return;
   if (!isAgentId(moduleId)) return;
-  brain = onNavigate(brain, moduleId, Date.now());
+  const now = Date.now();
+  pullSurfaces(now);
+  brain = onNavigate(brain, moduleId, now, Math.random);
   emit();
   schedule();
 }

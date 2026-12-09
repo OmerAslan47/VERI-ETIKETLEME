@@ -5,7 +5,7 @@ import { AGENT_IDS, LOOKS, type AgentId } from './sprites.ts';
 export const SETTINGS_STORAGE_KEY = 'agents.v1';
 
 export type AgentScope = 'everywhere' | 'agents-page';
-export type AgentSize = 2 | 3 | 4;
+export type AgentSize = 1.5 | 2 | 3;
 
 export interface AgentCustomization {
   name: string;
@@ -73,7 +73,7 @@ export function defaultSettings(): AgentSettings {
   return {
     enabled: true,
     scope: 'everywhere',
-    size: 3,
+    size: 1.5,
     speed: 1,
     meetings: true,
     reactions: true,
@@ -104,7 +104,8 @@ export function sanitizeSettings(raw: unknown): AgentSettings {
 
   if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
   if (raw.scope === 'everywhere' || raw.scope === 'agents-page') out.scope = raw.scope;
-  if (raw.size === 2 || raw.size === 3 || raw.size === 4) out.size = raw.size;
+  if (raw.size === 1.5 || raw.size === 2 || raw.size === 3) out.size = raw.size;
+  else if (raw.size === 4) out.size = 3;
   if (typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= MIN_SPEED && raw.speed <= MAX_SPEED) {
     out.speed = Math.round(raw.speed * 100) / 100;
   }

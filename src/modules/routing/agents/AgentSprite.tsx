@@ -21,7 +21,7 @@ const AgentSprite = memo(function AgentSprite({
   stride = false,
   accessory = true,
   color,
-  scale = 3,
+  scale = 1.5,
   className,
 }: AgentSpriteProps) {
   const bodyColor = color || LOOKS[agent].color;
@@ -46,7 +46,7 @@ const AgentSprite = memo(function AgentSprite({
     };
   }, [agent, face, legs, stride, accessory, bodyColor]);
 
-  const px = SIZE * scale;
+  const px = Math.round(SIZE * scale);
 
   return (
     <svg
