@@ -7133,13 +7133,17 @@ button.primary:where(:hover:not(:disabled)) {
   margin: 0;
 }
 
+/* Jumps here rise at most 1.5 × 32 px, so the top padding keeps every jump and emote inside the stage and the row gap
+   keeps a second row from jumping into the names above it; clip is the guard for anything larger. */
 .routing-stage {
+  --sprite-size: 32px;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-around;
   align-items: flex-end;
-  gap: 10px 6px;
-  padding-block: 10px 6px;
+  gap: 44px 6px;
+  padding-block: 24px 6px;
+  overflow: clip;
   padding-inline: 4px;
   border-radius: 8px;
   background: var(--bg);
