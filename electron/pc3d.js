@@ -1,8 +1,9 @@
 // 3D labeling core (Electron-free, Node-tested): folder listing, class schema (pc3d-classes.json),
 // GPU buffer packing (origin-subtracted Float32Array), and cloud sidecar read/validate/write
 // (<cloud full name>.pc3d.json + <cloud full name>.label).
-import { link, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, readFile, readdir, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { writeExclusiveDurable, writeFileDurable } from './durable.js';
 
 export const CLOUD_EXTENSIONS = /** @type {const} */ (['.bin', '.npy', '.pcd', '.ply']);
 export const MESH_EXTENSIONS = /** @type {const} */ (['.ply', '.obj', '.stl']);
@@ -123,15 +124,11 @@ function isSidecarName(name) {
 
 /** Atomic write via temp file in same directory + rename. @param {string} file @param {string | Uint8Array} data @param {string} errCode */
 export async function writeAtomic(file, data, errCode = 'LABEL_SAVE_FAILED') {
-  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   try {
-    if (typeof data === 'string') await writeFile(tmp, data, 'utf8');
-    else await writeFile(tmp, data);
-    await rename(tmp, file);
+    await writeFileDurable(file, data);
     const st = await stat(file);
     return makeStamp(st);
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error(errCode);
   }
 }
@@ -371,7 +368,7 @@ export async function createClassesTemplate(dir) {
   const text = `${JSON.stringify({ format: CLASSES_FORMAT, version: CLASSES_VERSION, classes }, null, 2)}\n`;
   const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   try {
-    await writeFile(tmp, text, 'utf8');
+    await writeExclusiveDurable(tmp, text);
     await link(tmp, file);
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') throw new Error('CLASSES_EXISTS');

@@ -3,9 +3,10 @@
 // validates its detections, appends reviewable pre-labels to a resumable prelabels.jsonl and writes a scored
 // prelabels_coco.json. No Electron imports, so Node tests can run it directly.
 import { spawn } from 'node:child_process';
-import { appendFile, readdir, readFile, rename, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import { appendFile, readdir, readFile, rm, stat, truncate } from 'node:fs/promises';
 import path from 'node:path';
 import { imageSize, listImages } from './convert.js';
+import { writeFileDurable } from './durable.js';
 import { createUniqueDir } from './frames.js';
 
 const HOOK_TIMEOUT_MS = 120_000;
@@ -646,16 +647,9 @@ async function writePrelabelsCoco(outDir, records, info, threshold) {
   };
 
   const cocoPath = path.join(outDir, 'prelabels_coco.json');
-  const tmpPath = path.join(outDir, `.prelabels_coco.${process.pid}.${Date.now()}.tmp`);
   // ASCII-escaped JSON, like convert.js writeCoco, so pycocotools on Windows code pages never garbles UTF-8 names.
   const ascii = JSON.stringify(coco).replace(/[^\x00-\x7e]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  try {
-    await writeFile(tmpPath, ascii, 'utf8');
-    await rename(tmpPath, cocoPath);
-  } catch (err) {
-    await rm(tmpPath, { force: true }).catch(() => {});
-    throw err;
-  }
+  await writeFileDurable(cocoPath, ascii);
 }
 
 /**

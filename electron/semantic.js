@@ -2,10 +2,11 @@
 // Storage: one 8-bit indexed PNG next to each image (<full image name>.mask.png), no sidecar JSON;
 // the folder's class table lives in <folder root>/semantic.json.
 // 0 = background, 1..254 = user classes, 255 = ignore.
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { imageSize } from './convert.js';
+import { writeFileDurable } from './durable.js';
 import { createUniqueDir } from './frames.js';
 
 export const SEMANTIC_SCHEMA_FILE = 'semantic.json';
@@ -376,12 +377,9 @@ export async function readSemanticSchema(dir) {
 export async function writeSemanticSchema(dir, value) {
   const schema = checkSemanticSchema(value);
   const file = path.join(dir, SEMANTIC_SCHEMA_FILE);
-  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    await writeFile(tmp, `${JSON.stringify(schema, null, 2)}\n`, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, `${JSON.stringify(schema, null, 2)}\n`);
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('SEMANTIC_SCHEMA_SAVE_FAILED');
   }
   return schema;
@@ -500,14 +498,11 @@ export async function writeMask(imageFile, rawEdit, classes = []) {
   }
 
   const png = encodeIndexedPng(labels, width, height, buildPalette(classes));
-  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    await writeFile(tmp, png);
-    await rename(tmp, file);
+    await writeFileDurable(file, png);
     const written = await stat(file);
     return { stamp: { mtimeMs: written.mtimeMs, size: written.size } };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('MASK_SAVE_FAILED');
   }
 }

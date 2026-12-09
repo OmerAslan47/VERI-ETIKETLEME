@@ -2,9 +2,10 @@
 // Stores profiles, projects, likes and comments in `<dir>/social.json` and images in `<dir>/media/<uuid>.jpg`.
 // Enforces validation limits, ownership rules, serialized atomic writes, corrupt-file recovery, and linked-folder stats.
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { listAudio } from './audio-labels.js';
+import { writeFileDurable } from './durable.js';
 import { listImages } from './labelme.js';
 import { listPc3dFolder } from './pc3d.js';
 import { listTextDocs } from './text-labels.js';
@@ -602,13 +603,10 @@ export class SocialStore {
   /** @param {StoreData} data */
   async _save(data) {
     await mkdir(this.dir, { recursive: true });
-    const tmp = `${this.file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     const payload = JSON.stringify(data, null, 2);
     try {
-      await writeFile(tmp, payload, 'utf8');
-      await rename(tmp, this.file);
+      await writeFileDurable(this.file, payload);
     } catch {
-      await rm(tmp, { force: true }).catch(() => {});
       // The caller already changed the cached data; drop it so the next call reads what is really on disk.
       this._data = null;
       throw new Error('SOCIAL_SAVE_FAILED');

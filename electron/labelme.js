@@ -2,8 +2,9 @@
 // One JSON next to each image (<image name>.json), the layout AnyLabeling reads and writes. Rectangles, polygons,
 // rotated boxes (X-AnyLabeling "rotation") and points are editable, and so are the file's boolean top-level flags
 // (image classes); every other shape, every unknown field and the file's other top-level fields are kept as read.
-import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { writeFileDurable } from './durable.js';
 
 export const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.bmp', '.webp'];
 export const MAX_IMAGES = 200_000;
@@ -352,13 +353,10 @@ export async function writeLabels(imageFile, edit, { version = '0.0.0', base } =
   const data = current
     ? { ...current, ...top, shapes, imageHeight: edit.height, imageWidth: edit.width }
     : { version, flags: { ...edit.flags }, shapes, imagePath: path.basename(imageFile), imageData: null, imageHeight: edit.height, imageWidth: edit.width };
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, `${JSON.stringify(data, null, 2)}\n`);
     return { stamp: (await stat(file)).mtimeMs };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('LABEL_SAVE_FAILED');
   }
 }

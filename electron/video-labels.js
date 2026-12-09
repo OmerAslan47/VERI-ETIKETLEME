@@ -1,7 +1,8 @@
 // Video sidecar labels (<video file name>.video.json), pure track interpolation helpers, and model hook validation.
 // Electron-free so Node tests and future renderer helpers can import it directly.
-import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { writeFileDurable } from './durable.js';
 
 export const FORMAT = 'veri-etiketleme-video';
 export const VERSION = 1;
@@ -769,14 +770,11 @@ export async function writeVideoLabels(videoFile, edit) {
     return { stamp };
   }
 
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
-    await writeFile(tmp, text, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, text);
     const st = await stat(file);
     return { stamp: makeStamp(st) };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('LABEL_SAVE_FAILED');
   }
 }

@@ -5,8 +5,9 @@
 // field preservation, atomic temp+rename writes, model hook validation, and 7 RLHF/SFT export formats.
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { writeFileDurable } from './durable.js';
 
 export const FORMAT = 'veri-etiketleme-preference';
 export const PREF_TASKS = ['pairwise', 'ranking', 'rating', 'critique'];
@@ -973,14 +974,11 @@ export async function writeSidecarItem(datasetPath, edit) {
     items: nextItems,
   };
 
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
-    await writeFile(tmp, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, `${JSON.stringify(out, null, 2)}\n`);
     const info = await stat(file);
     return { stamp: `${info.mtimeMs}:${info.size}` };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('LABEL_SAVE_FAILED');
   }
 }

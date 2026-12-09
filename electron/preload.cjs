@@ -389,4 +389,39 @@ contextBridge.exposeInMainWorld('bridge', {
     saveReport: (payload) => ipcRenderer.invoke('quality:save-report', payload),
     openOutput: () => ipcRenderer.invoke('quality:open-output'),
   },
+
+  // Review status, version history and local save safety (module versioning): never passes file paths.
+  versioning: {
+    list: () => ipcRenderer.invoke('versioning:list'),
+    add: () => ipcRenderer.invoke('versioning:add'),
+    /** @param {string} key @param {boolean} deleteHistory */
+    remove: (key, deleteHistory) => ipcRenderer.invoke('versioning:remove', { key, deleteHistory }),
+    /** @param {string} key @param {{ enabled: boolean, minutes: 5 | 10 | 30 | 60 }} options */
+    setAuto: (key, options) => ipcRenderer.invoke('versioning:set-auto', { key, ...options }),
+    /** @param {string} key */
+    open: (key) => ipcRenderer.invoke('versioning:open', key),
+    /** @param {{ key: string, rels: string[], status: 'draft' | 'reviewed' | 'approved', returned?: boolean }} payload */
+    setStatus: (payload) => ipcRenderer.invoke('versioning:set-status', payload),
+    /** @param {string} key */
+    versions: (key) => ipcRenderer.invoke('versioning:versions', key),
+    /** @param {{ key: string, note?: string }} payload */
+    snapshot: (payload) => ipcRenderer.invoke('versioning:snapshot', payload),
+    /** @param {{ key: string, id: string }} payload */
+    diff: (payload) => ipcRenderer.invoke('versioning:diff', payload),
+    /** @param {{ key: string, id: string, rels?: string[] }} payload */
+    restore: (payload) => ipcRenderer.invoke('versioning:restore', payload),
+    /** @param {string} key */
+    health: (key) => ipcRenderer.invoke('versioning:health', key),
+    /** @param {{ key: string, temps: string[], broken: string[] }} payload */
+    repair: (payload) => ipcRenderer.invoke('versioning:repair', payload),
+    /** @param {string} key */
+    log: (key) => ipcRenderer.invoke('versioning:log', key),
+    /** @param {(event: { key: string }) => void} callback */
+    onChanged: (callback) => {
+      /** @param {unknown} _event @param {{ key: string }} payload */
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('versioning:changed', listener);
+      return () => ipcRenderer.removeListener('versioning:changed', listener);
+    },
+  },
 });

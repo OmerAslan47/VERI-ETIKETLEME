@@ -3,8 +3,9 @@
 // { "classes": { "person": { "keypoints": ["nose", ...], "skeleton": [["nose", "left_eye"], ...] } } }.
 // Instances are stored the X-AnyLabeling way (labelme.js): a rectangle with a group_id, its keypoints point shapes
 // with the same group_id and the keypoint name as label.
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { writeExclusiveDurable } from './durable.js';
 
 export const SCHEMA_FILE = 'keypoints.json';
 const MAX_BYTES = 1024 * 1024;
@@ -107,7 +108,7 @@ export async function readSchema(dir) {
  */
 export async function createSchema(dir) {
   try {
-    await writeFile(path.join(dir, SCHEMA_FILE), `${JSON.stringify(COCO17_TEMPLATE, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+    await writeExclusiveDurable(path.join(dir, SCHEMA_FILE), `${JSON.stringify(COCO17_TEMPLATE, null, 2)}\n`);
   } catch (err) {
     throw new Error(/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST' ? 'KEYPOINTS_EXISTS' : 'KEYPOINTS_SAVE_FAILED');
   }

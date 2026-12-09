@@ -1238,6 +1238,134 @@ export interface QualityBridge {
   openOutput(): Promise<string>;
 }
 
+/** Review status, version history and local save safety (module versioning). */
+export type VersioningAutoMinutes = 5 | 10 | 30 | 60;
+export type VersioningStatus = 'unlabeled' | 'draft' | 'reviewed' | 'approved';
+export type VersioningMutableStatus = 'draft' | 'reviewed' | 'approved';
+export type VersioningVersionKind = 'manual' | 'auto' | 'before-restore';
+export type VersioningDiffChange = 'modified' | 'deleted' | 'created';
+
+export interface VersioningTrackedFolder {
+  key: string;
+  name: string;
+  exists: boolean;
+  auto: { enabled: boolean; minutes: VersioningAutoMinutes };
+  addedAt: string | null;
+  lastVersionAt: string | null;
+  lastAutoAt: string | null;
+  versionCount: number;
+}
+
+export interface VersioningItem {
+  rel: string;
+  kind: string;
+  labeled: boolean;
+  status: VersioningStatus;
+  at: string | null;
+}
+
+export interface VersioningOpenedFolder {
+  key: string;
+  name: string;
+  exists: boolean;
+  items: VersioningItem[];
+  labelFiles: number;
+  tooLarge: number;
+  truncated: boolean;
+  recovered: boolean;
+}
+
+export interface VersioningStatusResult {
+  updated: Record<string, { status: VersioningMutableStatus; at: string | null }>;
+}
+
+export interface VersioningVersionSummary {
+  id: string;
+  createdAt: string;
+  kind: VersioningVersionKind;
+  note: string;
+  files: number;
+  bytes: number;
+  added: number;
+  changed: number;
+  removed: number;
+}
+
+export interface VersioningDiffEntry {
+  rel: string;
+  change: VersioningDiffChange;
+}
+
+export interface VersioningRestoreResult {
+  restored: number;
+  deleted: number;
+  backupId: string | null;
+}
+
+export interface VersioningHealthTemp {
+  rel: string;
+  size: number;
+  mtimeMs: number;
+}
+
+export interface VersioningHealthBroken {
+  rel: string;
+  reason: string;
+}
+
+export interface VersioningHealthResult {
+  temps: VersioningHealthTemp[];
+  broken: VersioningHealthBroken[];
+}
+
+export interface VersioningRepairResult {
+  deleted: number;
+  restored: number;
+  unrecoverable: number;
+  unrecoverableFiles: string[];
+}
+
+export interface VersioningLogEntry {
+  at: string;
+  type: string;
+  status?: string;
+  count?: number;
+  returned?: boolean;
+  kind?: string;
+  id?: string;
+  note?: string;
+  files?: number;
+  restored?: number;
+  deleted?: number;
+  backupId?: string | null;
+  unrecoverable?: number;
+}
+
+export interface VersioningBridge {
+  list(): Promise<VersioningTrackedFolder[]>;
+  add(): Promise<VersioningTrackedFolder[] | null>;
+  remove(key: string, deleteHistory: boolean): Promise<VersioningTrackedFolder[]>;
+  setAuto(
+    key: string,
+    options: { enabled: boolean; minutes: VersioningAutoMinutes },
+  ): Promise<VersioningTrackedFolder[]>;
+  open(key: string): Promise<VersioningOpenedFolder>;
+  setStatus(payload: {
+    key: string;
+    rels: string[];
+    status: VersioningMutableStatus;
+    returned?: boolean;
+  }): Promise<VersioningStatusResult>;
+  versions(key: string): Promise<VersioningVersionSummary[]>;
+  snapshot(payload: { key: string; note?: string }): Promise<VersioningVersionSummary | null>;
+  diff(payload: { key: string; id: string }): Promise<VersioningDiffEntry[]>;
+  restore(payload: { key: string; id: string; rels?: string[] }): Promise<VersioningRestoreResult>;
+  health(key: string): Promise<VersioningHealthResult>;
+  repair(payload: { key: string; temps: string[]; broken: string[] }): Promise<VersioningRepairResult>;
+  log(key: string): Promise<VersioningLogEntry[]>;
+  onChanged(callback: (event: { key: string }) => void): () => void;
+}
+
 export interface Bridge {
   pickAudioFolder(): Promise<AudioFolder | null>;
   openAudio(folderId: number, index: number): Promise<OpenedAudio>;
@@ -1260,6 +1388,7 @@ export interface Bridge {
   pc3d: Pc3dBridge;
   social: SocialBridge;
   quality: QualityBridge;
+  versioning: VersioningBridge;
   pickImageFolder(): Promise<ImageFolder | null>;
   openImage(folderId: number, index: number): Promise<OpenedImage>;
   saveLabels(

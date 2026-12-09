@@ -6,9 +6,10 @@
 //      `<trajectory name>.review.json` (kind "trajectory-review") with per-step verdicts, error types, and corrections.
 // Exports accepted (non-pending) data to LLaVA, ShareGPT, OpenAI chat JSONL, Qwen2.5-VL, Qwen3-VL, Florence-2,
 // OS-Atlas, and trajectory/rejected JSONL. Validates local prelabel hooks (`prelabel.js`).
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { imageSize } from './convert.js';
+import { writeFileDurable } from './durable.js';
 import { comparePaths, IMAGE_EXTENSIONS, isMaskFile } from './labelme.js';
 
 export const FORMAT = 'veri-etiketleme-vlm';
@@ -556,13 +557,10 @@ export async function writeVlmLabels(imageFile, edit) {
   if (edit.captionReview === 'pending') out.captionReview = 'pending';
   else delete out.captionReview;
 
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
-    await writeFile(tmp, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, `${JSON.stringify(out, null, 2)}\n`);
     return { stamp: (await stat(file)).mtimeMs };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('LABEL_SAVE_FAILED');
   }
 }
@@ -901,13 +899,10 @@ export async function writeTrajectoryReview(trajFile, edit, traj) {
     steps: [...outSteps, ...keptSteps],
   };
 
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
-    await writeFile(tmp, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, `${JSON.stringify(out, null, 2)}\n`);
     return { stamp: (await stat(file)).mtimeMs };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('LABEL_SAVE_FAILED');
   }
 }

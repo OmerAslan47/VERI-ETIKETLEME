@@ -3,8 +3,9 @@
 // Safety rules mirror audio-labels.js: foreign JSON is read-only (LABEL_INVALID), re-read before write (LABEL_CONFLICT),
 // unknown top-level and region fields plus out-of-range/unrepresentable regions are preserved, no file is created for
 // unlabeled data, and writes use temp file + atomic rename.
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { writeFileDurable } from './durable.js';
 import { comparePaths } from './labelme.js';
 import {
   INDEX_COLUMN,
@@ -343,13 +344,10 @@ export async function writeTsLabels(dataFile, edit) {
     regions: mergedRegions,
   };
 
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
-    await writeFile(tmp, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, `${JSON.stringify(out, null, 2)}\n`);
     return { stamp: (await stat(file)).mtimeMs };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('LABEL_SAVE_FAILED');
   }
 }

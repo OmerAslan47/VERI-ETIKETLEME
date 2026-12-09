@@ -2,8 +2,9 @@
 // One JSON sidecar next to each UTF-8 .txt file (<file name>.json, e.g. news.txt.json) holds spans and directed
 // relations using Unicode code point offsets (Python str indices, after stripping any leading UTF-8 BOM).
 // Unknown fields and unreadable/out-of-range spans or relations are kept unchanged; another tool's JSON is read-only.
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { writeFileDurable } from './durable.js';
 import { comparePaths } from './labelme.js';
 
 export const TEXT_EXTENSIONS = ['.txt'];
@@ -432,13 +433,10 @@ export async function writeTextLabels(docFile, edit, doc) {
     spans,
     relations,
   };
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    await writeFile(tmp, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, `${JSON.stringify(out, null, 2)}\n`);
     return { stamp: (await stat(file)).mtimeMs };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('LABEL_SAVE_FAILED');
   }
 }

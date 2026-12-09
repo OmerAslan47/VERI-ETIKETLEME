@@ -3,8 +3,9 @@
 // regions in two lanes: `speech` (speaker turns with transcript, emotion and paralinguistic tags) and `event` (sound
 // events). A region the editor cannot represent, and every unknown field of the file and of a region, is kept as read.
 // Exports write each slot's common formats; pre-labels from a model hook are checked here too.
-import { readdir, readFile, rename, rm, stat, writeFile, mkdir } from 'node:fs/promises';
+import { readdir, readFile, stat, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import { writeFileDurable } from './durable.js';
 import { comparePaths } from './labelme.js';
 
 export const AUDIO_EXTENSIONS = ['.wav', '.mp3', '.flac', '.ogg', '.opus', '.m4a', '.aac', '.webm'];
@@ -195,13 +196,10 @@ export async function writeAudioLabels(audioFile, edit) {
   const regions = [...edit.regions.map((r) => ({ ...byId.get(r.id), ...r })), ...kept];
   if (!data && regions.length === 0 && !edit.scene) return { stamp: null };
   const out = { ...data, format: FORMAT, version: 1, audio: path.basename(audioFile), duration: ms(edit.duration), scene: edit.scene || null, regions };
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    await writeFile(tmp, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
-    await rename(tmp, file);
+    await writeFileDurable(file, `${JSON.stringify(out, null, 2)}\n`);
     return { stamp: (await stat(file)).mtimeMs };
   } catch {
-    await rm(tmp, { force: true }).catch(() => {});
     throw new Error('LABEL_SAVE_FAILED');
   }
 }

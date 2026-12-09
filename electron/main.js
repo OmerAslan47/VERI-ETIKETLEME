@@ -19,6 +19,7 @@ import { registerSemanticHandlers } from './semantic-ipc.js';
 import { registerSocialHandlers } from './social-ipc.js';
 import { registerTextLabelHandlers } from './text-labels-ipc.js';
 import { registerTimeSeriesHandlers } from './timeseries-ipc.js';
+import { registerVersioningHandlers } from './versioning-ipc.js';
 import { registerVideoHandlers } from './video-ipc.js';
 import { registerVlmAgentHandlers } from './vlm-agent-ipc.js';
 
@@ -64,6 +65,7 @@ app.whenReady().then(() => {
   registerPc3dHandlers();
   registerSocialHandlers();
   registerQualityHandlers();
+  registerVersioningHandlers();
   createWindow();
 });
 app.on('window-all-closed', () => app.quit());
